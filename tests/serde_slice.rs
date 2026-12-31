@@ -2,7 +2,7 @@
 
 use cbor_core::{
     DecodeOptions, Error, Format, Strictness, Value,
-    serde::{DeserializeError, from_slice},
+    serde::{DeserializeError, SerdeError, from_slice},
 };
 use serde::de::{DeserializeOwned, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -229,6 +229,22 @@ fn any_and_simple_values_follow_the_existing_deserializer() {
         compare::<Value<'static>>(bytes);
         assert!(from_slice::<IgnoredAny>(bytes).is_ok());
     }
+}
+
+#[test]
+fn from_slice_preserves_the_error_category_until_converted() {
+    fn read_byte(bytes: &[u8]) -> Result<u8, SerdeError> {
+        Ok(from_slice(bytes)?)
+    }
+
+    let wrong_type = [0x81, 1];
+    let bad_item = [0x81, 0x18, 1];
+    let value = from_slice::<u8>(&wrong_type).unwrap_err();
+    let decode = from_slice::<u8>(&bad_item).unwrap_err();
+    assert!(matches!(value, DeserializeError::Value(_)));
+    assert!(matches!(decode, DeserializeError::Decode(Error::NonDeterministic)));
+    assert_eq!(read_byte(&wrong_type).unwrap_err().to_string(), value.to_string());
+    assert_eq!(read_byte(&bad_item).unwrap_err().to_string(), decode.to_string());
 }
 
 #[test]

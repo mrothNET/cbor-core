@@ -58,14 +58,15 @@ impl From<DeserializeError> for SerdeError {
 /// prefix before a later error is discovered. Only a successful return
 /// means the entire input was validated.
 ///
-/// See [`DecodeOptions::deserialize`] to configure limits or
-/// [`DecodeOptions::deserialize_classified`] to distinguish byte errors
-/// from type errors.
+/// See [`DecodeOptions::deserialize`] to configure limits.
 ///
 /// # Errors
 ///
-/// Returns an error for invalid or non-deterministic CBOR, trailing
-/// bytes, a limit violation, or a value incompatible with `T`.
+/// [`DeserializeError::Decode`] takes precedence even if the visitor
+/// rejects the item before reaching the invalid bytes. The decoder
+/// finishes checking the item without calling the visitor again.
+/// [`DeserializeError::Value`] means the complete item was valid CBOR
+/// but could not be deserialized as `T`.
 ///
 /// ```
 /// use cbor_core::serde::from_slice;
@@ -81,8 +82,8 @@ impl From<DeserializeError> for SerdeError {
 /// assert_eq!(message.text, "hi");
 /// assert_eq!(message.text.as_ptr(), input[7..].as_ptr());
 /// ```
-pub fn from_slice<'de, T: Deserialize<'de>>(bytes: &'de [u8]) -> Result<T, SerdeError> {
-    DecodeOptions::new().deserialize(bytes)
+pub fn from_slice<'de, T: Deserialize<'de>>(bytes: &'de [u8]) -> Result<T, DeserializeError> {
+    DecodeOptions::new().deserialize_classified(bytes)
 }
 
 impl DecodeOptions {
