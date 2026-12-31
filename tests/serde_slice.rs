@@ -258,7 +258,10 @@ fn unsupported_options_are_not_ignored() {
             ..Strictness::STRICT
         }),
     ] {
-        assert!(options.deserialize::<u8>(&[1]).is_err());
+        assert!(matches!(
+            options.deserialize::<u8>(&[1]),
+            Err(DeserializeError::Decode(Error::InvalidFormat))
+        ));
     }
 }
 
@@ -396,7 +399,7 @@ fn a_visitor_cannot_swallow_a_validation_error() {
     assert!(from_slice::<Catch>(&[0x81, 0xa2, 0, 1, 0, 2]).is_err());
     assert!(from_slice::<Catch>(&[0xa2, 1, 0, 0, 1]).is_err());
     assert!(matches!(
-        DecodeOptions::new().deserialize_classified::<Catch>(&[0x81, 0x18, 1]),
+        DecodeOptions::new().deserialize::<Catch>(&[0x81, 0x18, 1]),
         Err(DeserializeError::Decode(Error::NonDeterministic))
     ));
 }
@@ -426,7 +429,7 @@ fn classification_checks_the_rest_of_a_rejected_item() {
     fn check<T: DeserializeOwned>(bytes: &[u8], expected: Error) {
         let options = DecodeOptions::new();
         assert_eq!(options.decode(bytes).unwrap_err(), expected);
-        match options.deserialize_classified::<T>(bytes) {
+        match options.deserialize::<T>(bytes) {
             Err(DeserializeError::Decode(error)) => assert_eq!(error, expected, "{bytes:02x?}"),
             _ => panic!("expected a CBOR error for {bytes:02x?}"),
         }
@@ -446,12 +449,12 @@ fn classification_checks_the_rest_of_a_rejected_item() {
         check::<IgnoredAny>(bytes, expected);
     }
     assert!(matches!(
-        DecodeOptions::new().deserialize_classified::<Record>(&[0xa1, 0x61, b'x', 0x80]),
+        DecodeOptions::new().deserialize::<Record>(&[0xa1, 0x61, b'x', 0x80]),
         Err(DeserializeError::Value(_))
     ));
     let error = DecodeOptions::new()
         .recursion_limit(1)
-        .deserialize_classified::<Record>(&[0x81, 0x80]);
+        .deserialize::<Record>(&[0x81, 0x80]);
     assert!(matches!(error, Err(DeserializeError::Decode(Error::NestingTooDeep))));
 }
 
@@ -465,14 +468,14 @@ fn a_visitor_message_is_not_a_decode_error() {
     }
     let opts = DecodeOptions::new();
     assert!(matches!(
-        opts.deserialize_classified::<Reject>(&[0x81, 1]),
+        opts.deserialize::<Reject>(&[0x81, 1]),
         Err(DeserializeError::Value(_))
     ));
     assert!(matches!(
-        opts.deserialize_classified::<Reject>(&[0x81, 0x18, 1]),
+        opts.deserialize::<Reject>(&[0x81, 0x18, 1]),
         Err(DeserializeError::Decode(Error::NonDeterministic))
     ));
     let bytes = b"\x62hi";
-    let borrowed = opts.deserialize_classified::<&str>(bytes).unwrap();
+    let borrowed = opts.deserialize::<&str>(bytes).unwrap();
     assert_eq!(borrowed.as_ptr(), bytes[1..].as_ptr());
 }

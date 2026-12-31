@@ -15,7 +15,17 @@ use crate::{
 };
 
 /// Failure to decode the CBOR item or to convert it into the target type.
+///
+/// ```
+/// use cbor_core::{Error, serde::{DeserializeError, from_slice}};
+///
+/// let wrong_type = from_slice::<u8>(&[0x81, 0]);
+/// assert!(matches!(wrong_type, Err(DeserializeError::Value(_))));
+/// let bad_item = from_slice::<u8>(&[0x81, 0x18, 0]);
+/// assert!(matches!(bad_item, Err(DeserializeError::Decode(Error::NonDeterministic))));
+/// ```
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum DeserializeError {
     /// The input is not one strict CBOR item under the selected options.
     Decode(Error),
@@ -83,7 +93,7 @@ impl From<DeserializeError> for SerdeError {
 /// assert_eq!(message.text.as_ptr(), input[7..].as_ptr());
 /// ```
 pub fn from_slice<'de, T: Deserialize<'de>>(bytes: &'de [u8]) -> Result<T, DeserializeError> {
-    DecodeOptions::new().deserialize_classified(bytes)
+    DecodeOptions::new().deserialize(bytes)
 }
 
 impl DecodeOptions {
@@ -100,8 +110,9 @@ impl DecodeOptions {
     ///
     /// # Errors
     ///
-    /// In addition to the errors of [`from_slice`], returns an error for
-    /// an unsupported format or strictness policy.
+    /// In addition to the errors of [`from_slice`], an unsupported format
+    /// or strictness policy gives [`DeserializeError::Decode`] with
+    /// [`Error::InvalidFormat`].
     ///
     /// ```
     /// use cbor_core::DecodeOptions;
@@ -110,34 +121,7 @@ impl DecodeOptions {
     /// assert_eq!(options.deserialize::<Vec<u8>>(&[0x82, 1, 2]).unwrap(), [1, 2]);
     /// assert!(options.deserialize::<Vec<u8>>(&[0x83, 1, 2, 3]).is_err());
     /// ```
-    pub fn deserialize<'de, T: Deserialize<'de>>(&self, bytes: &'de [u8]) -> Result<T, SerdeError> {
-        if self.format != Format::Binary || self.strictness != Strictness::STRICT {
-            return Err(SerdeError("direct deserialization requires strict binary CBOR".into()));
-        }
-        self.deserialize_classified(bytes).map_err(Into::into)
-    }
-
-    /// Like [`Self::deserialize`], but distinguish decoding errors from
-    /// errors returned by the target type.
-    ///
-    /// # Errors
-    ///
-    /// [`DeserializeError::Decode`] takes precedence even if the visitor
-    /// rejects the item before reaching the invalid bytes. The decoder
-    /// finishes checking the item without calling the visitor again.
-    /// Unsupported options also give a decode error ([`Error::InvalidFormat`]).
-    /// [`DeserializeError::Value`] means the complete item was valid CBOR.
-    ///
-    /// ```
-    /// use cbor_core::{DecodeOptions, Error, serde::DeserializeError};
-    ///
-    /// let options = DecodeOptions::new();
-    /// let wrong_type = options.deserialize_classified::<u8>(&[0x81, 0]);
-    /// assert!(matches!(wrong_type, Err(DeserializeError::Value(_))));
-    /// let bad_item = options.deserialize_classified::<u8>(&[0x81, 0x18, 0]);
-    /// assert!(matches!(bad_item, Err(DeserializeError::Decode(Error::NonDeterministic))));
-    /// ```
-    pub fn deserialize_classified<'de, T: Deserialize<'de>>(&self, bytes: &'de [u8]) -> Result<T, DeserializeError> {
+    pub fn deserialize<'de, T: Deserialize<'de>>(&self, bytes: &'de [u8]) -> Result<T, DeserializeError> {
         if self.format != Format::Binary || self.strictness != Strictness::STRICT {
             return Err(DeserializeError::Decode(Error::InvalidFormat));
         }

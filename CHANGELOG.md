@@ -4,7 +4,7 @@
 
 ### Added
 
-- With the `serde` feature, `serde::from_slice` and `DecodeOptions::deserialize` read one strict binary item directly into a Rust type. Text and byte strings can borrow from the input. Skipped fields are validated without building an intermediate `Value` tree. `DecodeOptions::deserialize_classified` distinguishes malformed input from a valid item of the wrong type.
+- With the `serde` feature, `serde::from_slice` and `DecodeOptions::deserialize` read one strict binary item directly into a Rust type. Text and byte strings can borrow from the input. Skipped fields are validated without building an intermediate `Value` tree. Both return `DeserializeError` to distinguish malformed input from a valid item of the wrong type.
 
 ### Changed
 

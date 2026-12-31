@@ -26,8 +26,9 @@ assert_eq!(pair, ("hi", 42));
 ```
 
 `DecodeOptions::deserialize` lets you set limits for the same operation.
-Use `DecodeOptions::deserialize_classified` to distinguish a CBOR error
-from a valid item rejected by the target type.
+Both entry points return `DeserializeError` to distinguish a CBOR error
+from a valid item rejected by the target type. You can convert either
+kind of error to `SerdeError` with `?` in a function returning that error.
 For lenient decoding, other input formats, or a reader, decode into a
 `Value` first and use `Value::deserialized`.
 
