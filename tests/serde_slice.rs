@@ -1,6 +1,9 @@
 #![cfg(feature = "serde")]
 
-use cbor_core::{DecodeOptions, Format, Strictness, Value, serde::from_slice};
+use cbor_core::{
+    DecodeOptions, Error, Format, Strictness, Value,
+    serde::{DeserializeError, from_slice},
+};
 use serde::de::{DeserializeOwned, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -376,6 +379,10 @@ fn a_visitor_cannot_swallow_a_validation_error() {
     assert!(from_slice::<Catch>(&[0x81, 0x18, 1]).is_err());
     assert!(from_slice::<Catch>(&[0x81, 0xa2, 0, 1, 0, 2]).is_err());
     assert!(from_slice::<Catch>(&[0xa2, 1, 0, 0, 1]).is_err());
+    assert!(matches!(
+        DecodeOptions::new().deserialize_classified::<Catch>(&[0x81, 0x18, 1]),
+        Err(DeserializeError::Decode(Error::NonDeterministic))
+    ));
 }
 
 #[test]
@@ -396,4 +403,60 @@ fn visits_values_before_the_end_without_accepting_an_invalid_tail() {
     // A pre-scan or a full intermediate tree would fail before visiting 1.
     assert!(from_slice::<(First, IgnoredAny)>(&[0x82, 1, 0x18, 0]).is_err());
     assert!(VISITED.load(Ordering::Relaxed));
+}
+
+#[test]
+fn classification_checks_the_rest_of_a_rejected_item() {
+    fn check<T: DeserializeOwned>(bytes: &[u8], expected: Error) {
+        let options = DecodeOptions::new();
+        assert_eq!(options.decode(bytes).unwrap_err(), expected);
+        match options.deserialize_classified::<T>(bytes) {
+            Err(DeserializeError::Decode(error)) => assert_eq!(error, expected, "{bytes:02x?}"),
+            _ => panic!("expected a CBOR error for {bytes:02x?}"),
+        }
+    }
+    for (bytes, expected) in [
+        (&[0x81, 0x18, 1][..], Error::NonDeterministic),
+        (&[0x83, 0x18, 1], Error::NonDeterministic), // invalid before EOF
+        (&[0x81, 0x61], Error::UnexpectedEof),
+        (&[0x82, 0x61, b'x', 0xff], Error::Malformed),
+        (&[0x81, 0x61, b'x', 0], Error::InvalidFormat),
+        (&[0xa2, 0, 0, 0, 1], Error::NonDeterministic),
+        (&[0xa2, 0, 0, 0, 0xff], Error::Malformed), // value before key order
+        (&[0xa1, 0x61, b'x', 0x81, 0x18, 0], Error::NonDeterministic),
+    ] {
+        check::<Record>(bytes, expected);
+        check::<Vec<u8>>(bytes, expected);
+        check::<IgnoredAny>(bytes, expected);
+    }
+    assert!(matches!(
+        DecodeOptions::new().deserialize_classified::<Record>(&[0xa1, 0x61, b'x', 0x80]),
+        Err(DeserializeError::Value(_))
+    ));
+    let error = DecodeOptions::new()
+        .recursion_limit(1)
+        .deserialize_classified::<Record>(&[0x81, 0x80]);
+    assert!(matches!(error, Err(DeserializeError::Decode(Error::NestingTooDeep))));
+}
+
+#[test]
+fn a_visitor_message_is_not_a_decode_error() {
+    struct Reject;
+    impl<'de> Deserialize<'de> for Reject {
+        fn deserialize<D: serde::Deserializer<'de>>(_: D) -> Result<Self, D::Error> {
+            Err(serde::de::Error::custom(Error::NonDeterministic))
+        }
+    }
+    let opts = DecodeOptions::new();
+    assert!(matches!(
+        opts.deserialize_classified::<Reject>(&[0x81, 1]),
+        Err(DeserializeError::Value(_))
+    ));
+    assert!(matches!(
+        opts.deserialize_classified::<Reject>(&[0x81, 0x18, 1]),
+        Err(DeserializeError::Decode(Error::NonDeterministic))
+    ));
+    let bytes = b"\x62hi";
+    let borrowed = opts.deserialize_classified::<&str>(bytes).unwrap();
+    assert_eq!(borrowed.as_ptr(), bytes[1..].as_ptr());
 }

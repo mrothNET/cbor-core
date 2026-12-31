@@ -124,7 +124,7 @@ use serde::{Deserialize, Serialize};
 use crate::{DataType, Value};
 
 mod slice;
-pub use slice::from_slice;
+pub use slice::{DeserializeError, from_slice};
 
 // ---------------------------------------------------------------------------
 // Error
