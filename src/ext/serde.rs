@@ -6,6 +6,9 @@
 //! [`Value::deserialized`]. The module also defines the
 //! [`SerdeError`] type returned by these conversions.
 //!
+//! For strict binary input, [`from_slice`] deserializes directly from
+//! the bytes without constructing the intermediate [`Value`] tree.
+//!
 //! # Converting Rust types to `Value`
 //!
 //! Any type that implements [`Serialize`] can be converted into a
@@ -118,7 +121,10 @@ use serde::de::{self, DeserializeSeed, Deserializer as _, MapAccess, SeqAccess, 
 use serde::ser::{self, SerializeMap, SerializeSeq};
 use serde::{Deserialize, Serialize};
 
-use crate::Value;
+use crate::{DataType, Value};
+
+mod slice;
+pub use slice::from_slice;
 
 // ---------------------------------------------------------------------------
 // Error
@@ -629,21 +635,100 @@ impl<'a> ser::SerializeStructVariant for StructVariantBuilder<'a> {
 }
 
 // ---------------------------------------------------------------------------
-// ValueDeserializer: &Value → Rust
+// Serde sees the same mapping whether the source is a tree or a slice.
 // ---------------------------------------------------------------------------
 
-/// Serde `Deserializer` that reads from a CBOR [`Value`] reference.
-struct ValueDeserializer<'de, 'a>(&'de Value<'a>);
+trait Source<'de>: Sized {
+    fn kind(&self) -> DataType;
+
+    fn reported_type(&self) -> DataType {
+        self.kind()
+    }
+
+    fn scalar(&self) -> Result<&Value<'_>, SerdeError>;
+    fn text(&self) -> Result<&'de str, SerdeError>;
+    fn bytes(&self) -> Result<&'de [u8], SerdeError>;
+
+    fn visit_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, SerdeError>;
+    fn visit_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, SerdeError>;
+    fn visit_enum<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, SerdeError>;
+}
+
+impl<'de> Source<'de> for &'de Value<'_> {
+    fn kind(&self) -> DataType {
+        self.untagged().data_type()
+    }
+
+    fn reported_type(&self) -> DataType {
+        self.data_type()
+    }
+
+    fn scalar(&self) -> Result<&Value<'_>, SerdeError> {
+        Ok(self)
+    }
+
+    fn text(&self) -> Result<&'de str, SerdeError> {
+        Ok((*self).as_str()?)
+    }
+
+    fn bytes(&self) -> Result<&'de [u8], SerdeError> {
+        Ok((*self).as_bytes()?)
+    }
+
+    fn visit_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, SerdeError> {
+        match self.untagged() {
+            Value::Array(arr) => visitor.visit_seq(SeqAccessImpl(arr.iter())),
+            other => Err(de::Error::custom(format!(
+                "expected array, got {}",
+                other.data_type().name()
+            ))),
+        }
+    }
+
+    fn visit_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, SerdeError> {
+        match self.untagged() {
+            Value::Map(map) => visitor.visit_map(MapAccessImpl {
+                iter: map.iter(),
+                pending_value: None,
+            }),
+            other => Err(de::Error::custom(format!(
+                "expected map, got {}",
+                other.data_type().name()
+            ))),
+        }
+    }
+
+    fn visit_enum<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, SerdeError> {
+        match self.untagged() {
+            // Unit variant: "VariantName"
+            Value::TextString(variant) => visitor.visit_enum(de::value::StrDeserializer::new(variant)),
+
+            // Newtype / tuple / struct variant: { "VariantName": payload }
+            Value::Map(map) if map.len() == 1 => {
+                let (k, v) = map.iter().next().unwrap();
+                let variant = k.as_str()?;
+                visitor.visit_enum(EnumAccessImpl { variant, value: v })
+            }
+
+            other => Err(de::Error::custom(format!(
+                "expected string or single-entry map for enum, got {}",
+                other.data_type().name()
+            ))),
+        }
+    }
+}
+
+struct ValueDeserializer<S>(S);
 
 macro_rules! deserialize {
     ($method:ident, $visit:ident) => {
         fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, SerdeError> {
-            visitor.$visit(self.0.try_into()?)
+            visitor.$visit(self.0.scalar()?.try_into()?)
         }
     };
 }
 
-impl<'de, 'a> de::Deserializer<'de> for ValueDeserializer<'de, 'a> {
+impl<'de, S: Source<'de>> de::Deserializer<'de> for ValueDeserializer<S> {
     type Error = SerdeError;
 
     fn is_human_readable(&self) -> bool {
@@ -651,11 +736,16 @@ impl<'de, 'a> de::Deserializer<'de> for ValueDeserializer<'de, 'a> {
     }
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, SerdeError> {
-        let this = self.0.peeled();
+        match self.0.kind() {
+            DataType::Array => return self.deserialize_seq(visitor),
+            DataType::Map => return self.deserialize_map(visitor),
+            DataType::Null => return visitor.visit_unit(),
+            DataType::Text => return self.deserialize_str(visitor),
+            _ => {}
+        }
 
-        if this.untagged().data_type().is_null() {
-            visitor.visit_unit()
-        } else if let Ok(v) = this.to_bool() {
+        let this = self.0.scalar()?.peeled();
+        if let Ok(v) = this.to_bool() {
             visitor.visit_bool(v)
         } else if let Ok(v) = this.to_u64() {
             visitor.visit_u64(v)
@@ -669,17 +759,8 @@ impl<'de, 'a> de::Deserializer<'de> for ValueDeserializer<'de, 'a> {
             visitor.visit_f32(v)
         } else if let Ok(v) = this.to_f64() {
             visitor.visit_f64(v)
-        } else if let Ok(v) = this.as_bytes() {
-            visitor.visit_borrowed_bytes(v)
-        } else if let Ok(v) = this.as_str() {
-            visitor.visit_borrowed_str(v)
-        } else if let Ok(v) = this.as_array() {
-            visitor.visit_seq(SeqAccessImpl(v.iter()))
-        } else if let Ok(v) = this.as_map() {
-            visitor.visit_map(MapAccessImpl {
-                iter: v.iter(),
-                pending_value: None,
-            })
+        } else if let Ok(bytes) = self.0.bytes() {
+            visitor.visit_borrowed_bytes(bytes)
         } else {
             Err(SerdeError("incompatible CBOR value".into()))
         }
@@ -700,13 +781,13 @@ impl<'de, 'a> de::Deserializer<'de> for ValueDeserializer<'de, 'a> {
     deserialize!(deserialize_u128, visit_u128);
 
     fn deserialize_f32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, SerdeError> {
-        visitor.visit_f32(self.0.to_f64()? as f32)
+        visitor.visit_f32(self.0.scalar()?.to_f64()? as f32)
     }
 
     deserialize!(deserialize_f64, visit_f64);
 
     fn deserialize_char<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, SerdeError> {
-        let s = self.0.as_str()?;
+        let s = self.0.text()?;
         let mut chars = s.chars();
         let ch = chars.next().ok_or_else(|| SerdeError("empty string for char".into()))?;
         if chars.next().is_some() {
@@ -715,14 +796,24 @@ impl<'de, 'a> de::Deserializer<'de> for ValueDeserializer<'de, 'a> {
         visitor.visit_char(ch)
     }
 
-    deserialize!(deserialize_str, visit_borrowed_str);
-    deserialize!(deserialize_string, visit_borrowed_str);
+    fn deserialize_str<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, SerdeError> {
+        visitor.visit_borrowed_str(self.0.text()?)
+    }
 
-    deserialize!(deserialize_bytes, visit_borrowed_bytes);
-    deserialize!(deserialize_byte_buf, visit_borrowed_bytes);
+    fn deserialize_string<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, SerdeError> {
+        self.deserialize_str(visitor)
+    }
+
+    fn deserialize_bytes<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, SerdeError> {
+        visitor.visit_borrowed_bytes(self.0.bytes()?)
+    }
+
+    fn deserialize_byte_buf<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, SerdeError> {
+        self.deserialize_bytes(visitor)
+    }
 
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, SerdeError> {
-        if self.0.untagged().data_type().is_null() {
+        if self.0.kind().is_null() {
             visitor.visit_none()
         } else {
             visitor.visit_some(self)
@@ -730,12 +821,12 @@ impl<'de, 'a> de::Deserializer<'de> for ValueDeserializer<'de, 'a> {
     }
 
     fn deserialize_unit<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, SerdeError> {
-        if self.0.untagged().data_type().is_null() {
+        if self.0.kind().is_null() {
             visitor.visit_unit()
         } else {
             Err(de::Error::custom(format!(
                 "expected null, got {}",
-                self.0.data_type().name()
+                self.0.reported_type().name()
             )))
         }
     }
@@ -753,13 +844,7 @@ impl<'de, 'a> de::Deserializer<'de> for ValueDeserializer<'de, 'a> {
     }
 
     fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, SerdeError> {
-        match self.0.untagged() {
-            Value::Array(arr) => visitor.visit_seq(SeqAccessImpl(arr.iter())),
-            other => Err(de::Error::custom(format!(
-                "expected array, got {}",
-                other.data_type().name()
-            ))),
-        }
+        self.0.visit_seq(visitor)
     }
 
     fn deserialize_tuple<V: Visitor<'de>>(self, _len: usize, visitor: V) -> Result<V::Value, SerdeError> {
@@ -776,16 +861,7 @@ impl<'de, 'a> de::Deserializer<'de> for ValueDeserializer<'de, 'a> {
     }
 
     fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, SerdeError> {
-        match self.0.untagged() {
-            Value::Map(map) => visitor.visit_map(MapAccessImpl {
-                iter: map.iter(),
-                pending_value: None,
-            }),
-            other => Err(de::Error::custom(format!(
-                "expected map, got {}",
-                other.data_type().name()
-            ))),
-        }
+        self.0.visit_map(visitor)
     }
 
     fn deserialize_struct<V: Visitor<'de>>(
@@ -798,13 +874,13 @@ impl<'de, 'a> de::Deserializer<'de> for ValueDeserializer<'de, 'a> {
     }
 
     fn deserialize_identifier<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, SerdeError> {
-        match self.0.untagged() {
-            Value::TextString(s) => visitor.visit_borrowed_str(s),
-            other => Err(de::Error::custom(format!(
+        if self.0.kind() != DataType::Text {
+            return Err(SerdeError(format!(
                 "expected string identifier, got {}",
-                other.data_type().name()
-            ))),
+                self.0.kind().name()
+            )));
         }
+        self.deserialize_str(visitor)
     }
 
     fn deserialize_ignored_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, SerdeError> {
@@ -817,22 +893,7 @@ impl<'de, 'a> de::Deserializer<'de> for ValueDeserializer<'de, 'a> {
         _variants: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, SerdeError> {
-        match self.0.untagged() {
-            // Unit variant: "VariantName"
-            Value::TextString(variant) => visitor.visit_enum(de::value::StrDeserializer::new(variant)),
-
-            // Newtype / tuple / struct variant: { "VariantName": payload }
-            Value::Map(map) if map.len() == 1 => {
-                let (k, v) = map.iter().next().unwrap();
-                let variant = k.as_str()?;
-                visitor.visit_enum(EnumAccessImpl { variant, value: v })
-            }
-
-            other => Err(de::Error::custom(format!(
-                "expected string or single-entry map for enum, got {}",
-                other.data_type().name()
-            ))),
-        }
+        self.0.visit_enum(visitor)
     }
 }
 
@@ -892,14 +953,14 @@ impl<'de, 'a> MapAccess<'de> for MapAccessImpl<'de, 'a> {
 // EnumAccess / VariantAccess
 // ---------------------------------------------------------------------------
 
-struct EnumAccessImpl<'de, 'a> {
+struct EnumAccessImpl<'de, S> {
     variant: &'de str,
-    value: &'de Value<'a>,
+    value: S,
 }
 
-impl<'de, 'a> de::EnumAccess<'de> for EnumAccessImpl<'de, 'a> {
+impl<'de, S: Source<'de>> de::EnumAccess<'de> for EnumAccessImpl<'de, S> {
     type Error = SerdeError;
-    type Variant = VariantAccessImpl<'de, 'a>;
+    type Variant = VariantAccessImpl<S>;
 
     fn variant_seed<V: DeserializeSeed<'de>>(self, seed: V) -> Result<(V::Value, Self::Variant), SerdeError> {
         let variant = seed.deserialize(de::value::StrDeserializer::<SerdeError>::new(self.variant))?;
@@ -907,18 +968,18 @@ impl<'de, 'a> de::EnumAccess<'de> for EnumAccessImpl<'de, 'a> {
     }
 }
 
-struct VariantAccessImpl<'de, 'a>(&'de Value<'a>);
+struct VariantAccessImpl<S>(S);
 
-impl<'de, 'a> de::VariantAccess<'de> for VariantAccessImpl<'de, 'a> {
+impl<'de, S: Source<'de>> de::VariantAccess<'de> for VariantAccessImpl<S> {
     type Error = SerdeError;
 
     fn unit_variant(self) -> Result<(), SerdeError> {
-        if self.0.untagged().data_type().is_null() {
+        if self.0.kind().is_null() {
             Ok(())
         } else {
             Err(SerdeError(format!(
                 "expected null for unit variant, got {}",
-                self.0.data_type().name()
+                self.0.reported_type().name()
             )))
         }
     }
