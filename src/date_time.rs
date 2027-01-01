@@ -115,6 +115,8 @@ fn validate_date_time(s: &str) -> Result<()> {
     }
 }
 
+// `unknown_lints`: older Clippy versions, including the MSRV, do not know this lint.
+#[allow(unknown_lints, clippy::try_from_instead_of_from_str)]
 impl TryFrom<&str> for DateTime {
     type Error = Error;
 
