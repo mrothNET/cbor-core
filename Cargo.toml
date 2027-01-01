@@ -4,12 +4,12 @@ version = "0.10.1"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
-description = "CBOR::Core deterministic encoder/decoder with owned data structures"
+description = "Deterministic CBOR (CBOR::Core) with zero-copy decoding and configurable strictness"
 documentation = "https://docs.rs/cbor-core"
 repository = "https://github.com/mrothNET/cbor-core"
 keywords = ["cbor", "encoding", "decoding", "serialization", "deterministic"]
 categories = ["encoding", "data-structures"]
-exclude = [".*", "Dockerfile.ci", "*.sh"]
+exclude = [".*", "Dockerfile.ci", "*.sh", "ISSUES.md", "rustfmt.toml"]
 
 [features]
 ## Add interoperability with num-bigint crate
