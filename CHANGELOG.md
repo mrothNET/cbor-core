@@ -11,6 +11,15 @@
 - `cbor2diag` example accepts multiple hex arguments, concatenated into one input before decoding.
 - The serde `deserialize_any` path no longer maps arbitrary CBOR simple values to a `u8`. Null and booleans are handled as before; any other simple value now reports an incompatible value instead of being silently turned into a number.
 
+## 0.10.2 - 2027-01-01
+
+### Fixed
+
+- Malformed date/time text with multi-byte characters could cause a panic in `Value::to_system_time` and in the `DateTime` conversions. It is now reported as `Error::InvalidFormat`.
+- `SequenceDecoder` and `SequenceReader` could return the same data error forever. Both now end after the first data error.
+- Parsing very long integers in diagnostic notation took excessive time. Binary, octal, and hexadecimal integers now convert in linear time; decimal integers are limited to 100,000 digits.
+- `DecodeOptions::length_limit` now also applies to diagnostic notation.
+
 ## 0.10.1 - 2026-06-01
 
 ### Fixed
