@@ -3,6 +3,18 @@
 A deterministic CBOR::Core encoder and decoder for Rust, tracking
 `draft-rundgren-cbor-core-25`.
 
+## 0.10.2
+
+- A maintenance release that makes the crate more robust against
+  malformed input. Broken date/time text could make a program
+  panic, and reading a sequence could repeat the same error
+  without end. Both are fixed, and updating is recommended for
+  everyone who handles data from untrusted sources.
+- Reading a sequence now stops at the first malformed item.
+- The diagnostic notation parser now honors the configured length
+  limit. It also handles very long integers quickly, and no longer
+  accepts decimal integers of more than 100,000 digits.
+
 ## 0.10.1
 
 - A maintenance release that restores building on the documented
