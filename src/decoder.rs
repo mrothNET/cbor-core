@@ -7,7 +7,7 @@
 use std::io;
 
 use crate::{
-    DecodeOptions, Format, IoResult, Result, Value,
+    DecodeOptions, Format, IoError, IoResult, Result, Value,
     io::{HexReader, HexSliceReader, PeekReader, SliceReader},
     parse::Parser,
 };
@@ -21,6 +21,9 @@ use crate::{
 /// borrows text and byte strings directly from the slice. `next`
 /// returns `None` when the slice is fully consumed. For input from an
 /// `io::Read` source, use [`SequenceReader`] instead.
+///
+/// The iterator ends after the first error, because the start of the
+/// next item is unknown from there on.
 ///
 /// Sequence semantics depend on the format:
 ///
@@ -42,6 +45,7 @@ use crate::{
 /// ```
 pub struct SequenceDecoder<'a> {
     inner: SequenceDecoderInner<'a>,
+    failed: bool,
 }
 
 enum SequenceDecoderInner<'a> {
@@ -96,7 +100,7 @@ impl<'a> SequenceDecoder<'a> {
                 parser: Parser::new(SliceReader(input), &opts),
             },
         };
-        Self { inner }
+        Self { inner, failed: false }
     }
 }
 
@@ -104,7 +108,11 @@ impl<'a> Iterator for SequenceDecoder<'a> {
     type Item = Result<Value<'a>>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        match &mut self.inner {
+        if self.failed {
+            return None;
+        }
+
+        let item = match &mut self.inner {
             SequenceDecoderInner::Binary { reader, opts } => {
                 if reader.0.is_empty() {
                     None
@@ -120,7 +128,10 @@ impl<'a> Iterator for SequenceDecoder<'a> {
                 }
             }
             SequenceDecoderInner::Diagnostic { parser } => parser.parse_seq_item().transpose(),
-        }
+        };
+
+        self.failed = matches!(item, Some(Err(_)));
+        item
     }
 }
 
@@ -136,6 +147,10 @@ impl<'a> Iterator for SequenceDecoder<'a> {
 /// input, use [`SequenceDecoder`] instead: it borrows from the input
 /// slice and returns plain `Result<Value<'_>>` without the I/O error
 /// arm.
+///
+/// The iterator ends after the first [`IoError::Data`], because the
+/// start of the next item is unknown from there on. It does not end
+/// after an [`IoError::Io`].
 ///
 /// Sequence semantics depend on the format:
 ///
@@ -156,6 +171,7 @@ impl<'a> Iterator for SequenceDecoder<'a> {
 /// ```
 pub struct SequenceReader<R: io::Read> {
     inner: SequenceReaderInner<R>,
+    failed: bool,
 }
 
 enum SequenceReaderInner<R: io::Read> {
@@ -208,7 +224,7 @@ impl<R: io::Read> SequenceReader<R> {
                 parser: Parser::new(reader, &opts),
             },
         };
-        Self { inner }
+        Self { inner, failed: false }
     }
 }
 
@@ -216,7 +232,11 @@ impl<R: io::Read> Iterator for SequenceReader<R> {
     type Item = IoResult<Value<'static>>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        match &mut self.inner {
+        if self.failed {
+            return None;
+        }
+
+        let item = match &mut self.inner {
             SequenceReaderInner::Binary { reader, opts } => match reader.at_eof() {
                 Ok(true) => None,
                 Ok(false) => Some(opts.decode_one(reader)),
@@ -228,6 +248,9 @@ impl<R: io::Read> Iterator for SequenceReader<R> {
                 Err(error) => Some(Err(error)),
             },
             SequenceReaderInner::Diagnostic { parser } => parser.parse_seq_item().transpose(),
-        }
+        };
+
+        self.failed = matches!(item, Some(Err(IoError::Data(_))));
+        item
     }
 }

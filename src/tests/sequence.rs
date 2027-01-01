@@ -388,3 +388,51 @@ fn roundtrip_map_via_sequence_writer_diagnostic() {
         Map::try_from_sequence(DecodeOptions::new().format(Format::Diagnostic).sequence_decoder(&buf)).unwrap();
     assert_eq!(decoded, original);
 }
+
+// --------------- Iteration ends after a data error ---------------
+
+#[test]
+fn iteration_ends_after_data_error() {
+    for (format, input) in [
+        (Format::Binary, &[0x01, 0x18, 0x00, 0x02][..]),
+        (Format::Binary, &[0x01, 0x19, 0x02]),
+        (Format::Hex, b"01020"),
+        (Format::Hex, b"01zz02"),
+        (Format::Diagnostic, b"1, ], 2"),
+        (Format::Diagnostic, b"1, \"abc"),
+        (Format::Diagnostic, b"1, 2 3"),
+    ] {
+        let opts = DecodeOptions::new().format(format);
+
+        // `take` keeps a regression from looping forever.
+        let items: Vec<_> = opts.sequence_decoder(input).take(10).collect();
+        let errors = items.iter().filter(|item| item.is_err()).count();
+        assert!(items.len() < 10 && errors == 1, "{format:?} {input:x?}: {items:?}");
+        assert!(items.last().unwrap().is_err());
+
+        let items: Vec<_> = opts.sequence_reader(input).take(10).collect();
+        let errors = items.iter().filter(|item| item.is_err()).count();
+        assert!(items.len() < 10 && errors == 1, "{format:?} {input:x?}: {items:?}");
+        assert!(matches!(items.last(), Some(Err(IoError::Data(_)))));
+    }
+}
+
+#[test]
+fn reader_continues_after_io_error() {
+    struct Interrupted(bool);
+
+    impl std::io::Read for Interrupted {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if std::mem::replace(&mut self.0, false) {
+                Err(std::io::ErrorKind::WouldBlock.into())
+            } else {
+                buf.iter_mut().take(1).for_each(|byte| *byte = 0x01);
+                Ok(buf.len().min(1))
+            }
+        }
+    }
+
+    let mut reader = SequenceReader::new(Interrupted(true));
+    assert!(matches!(reader.next(), Some(Err(IoError::Io(_)))));
+    assert_eq!(reader.next().unwrap().unwrap(), Value::from(1));
+}
