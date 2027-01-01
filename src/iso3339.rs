@@ -201,12 +201,16 @@ impl FromStr for Timestamp {
         }
         let rest = &rest[15..];
 
-        let year = parse_u32(&s[..dash_pos])?;
-        let month = parse_u32(&s[dash_pos + 1..dash_pos + 3])?;
-        let day = parse_u32(&s[dash_pos + 4..dash_pos + 6])?;
-        let hour = parse_u32(&s[dash_pos + 7..dash_pos + 9])?;
-        let min = parse_u32(&s[dash_pos + 10..dash_pos + 12])?;
-        let sec = parse_u32(&s[dash_pos + 13..dash_pos + 15])?;
+        // `get` instead of indexing: in malformed input, a field boundary
+        // may fall inside of a multi-byte character.
+        let field = |range| s.get(range).ok_or(Error::InvalidFormat).and_then(parse_u32);
+
+        let year = field(0..dash_pos)?;
+        let month = field(dash_pos + 1..dash_pos + 3)?;
+        let day = field(dash_pos + 4..dash_pos + 6)?;
+        let hour = field(dash_pos + 7..dash_pos + 9)?;
+        let min = field(dash_pos + 10..dash_pos + 12)?;
+        let sec = field(dash_pos + 13..dash_pos + 15)?;
 
         let (nanos, rest) = if rest[0] == b'.' {
             // parse sub seconds

@@ -1326,3 +1326,24 @@ fn epoch_time_ordering_int_vs_float() {
     let e = EpochTime::try_from(0.5_f64).unwrap();
     assert!(d < e);
 }
+
+#[test]
+fn malformed_date_time_text_does_not_panic() {
+    use crate::DateTime;
+
+    // Multi-byte characters at every position, so that the fixed field
+    // offsets also fall inside of a character.
+    let valid = "2024-01-02T03:04:05.678+09:10";
+    for pos in 0..valid.len() {
+        for end in pos..valid.len() {
+            for ch in ["\u{e9}", "\u{20ac}", "\u{1f600}"] {
+                let text = format!("{}{ch}{}", &valid[..pos], &valid[end..]);
+                assert!(DateTime::try_from(text.as_str()).is_err(), "{text}");
+
+                let bytes = Value::tag(0, text.as_str()).encode();
+                let decoded = Value::decode(&bytes).unwrap();
+                assert_eq!(decoded.to_system_time(), Err(Error::InvalidFormat), "{text}");
+            }
+        }
+    }
+}
