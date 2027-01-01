@@ -1294,7 +1294,7 @@ mod tests {
         assert_eq!(back, (1, "hello".into(), true));
     }
 
-    /// --- Borrowed values ---
+    // --- Borrowed values ---
 
     #[test]
     fn deserialize_borrowed() {
