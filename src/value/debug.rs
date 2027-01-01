@@ -4,7 +4,7 @@
 //! enables multi-line output for arrays and maps with indentation.
 //! `Display` forwards to `Debug`, so both produce the same text.
 
-use std::fmt;
+use std::fmt::{self, Write as _};
 
 use crate::{SimpleValue, Value};
 
@@ -76,19 +76,25 @@ impl fmt::Debug for Value<'_> {
             }
 
             Self::Array(items) => {
-                let mut list = f.debug_list();
-                for item in items {
-                    list.entry(item);
+                f.write_str("[")?;
+                for (index, item) in items.iter().enumerate() {
+                    start_entry(f, index)?;
+                    fmt_nested(f, item)?;
                 }
-                list.finish()
+                end_entries(f, items.len())?;
+                f.write_str("]")
             }
 
             Self::Map(map) => {
-                let mut m = f.debug_map();
-                for (key, value) in map {
-                    m.entry(key, value);
+                f.write_str("{")?;
+                for (index, (key, value)) in map.iter().enumerate() {
+                    start_entry(f, index)?;
+                    fmt_nested(f, key)?;
+                    f.write_str(": ")?;
+                    fmt_nested(f, value)?;
                 }
-                m.finish()
+                end_entries(f, map.len())?;
+                f.write_str("}")
             }
 
             Self::Tag(tag, content) => {
@@ -109,6 +115,53 @@ impl fmt::Debug for Value<'_> {
                 }
             }
         }
+    }
+}
+
+// `Formatter::debug_list` and `debug_map` are not used, because their pretty
+// output has a trailing comma, which diagnostic notation does not allow.
+
+/// Write the separator in front of an array item or map entry.
+fn start_entry(f: &mut fmt::Formatter<'_>, index: usize) -> fmt::Result {
+    match (f.alternate(), index) {
+        (false, 0) => Ok(()),
+        (false, _) => f.write_str(", "),
+        (true, 0) => f.write_str("\n    "),
+        (true, _) => f.write_str(",\n    "),
+    }
+}
+
+/// Write the line break in front of the closing bracket.
+fn end_entries(f: &mut fmt::Formatter<'_>, len: usize) -> fmt::Result {
+    if f.alternate() && len > 0 {
+        f.write_str("\n")
+    } else {
+        Ok(())
+    }
+}
+
+/// Write a value inside of an array or map.
+fn fmt_nested(f: &mut fmt::Formatter<'_>, value: &Value<'_>) -> fmt::Result {
+    if f.alternate() {
+        write!(Indented(f), "{value:#?}")
+    } else {
+        fmt::Debug::fmt(value, f)
+    }
+}
+
+/// Indents all lines except the first. Line breaks in text strings are
+/// escaped, so this does not change any value.
+struct Indented<'a, 'b>(&'a mut fmt::Formatter<'b>);
+
+impl fmt::Write for Indented<'_, '_> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        for line in s.split_inclusive('\n') {
+            self.0.write_str(line)?;
+            if line.ends_with('\n') {
+                self.0.write_str("    ")?;
+            }
+        }
+        Ok(())
     }
 }
 

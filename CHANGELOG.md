@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Pretty-printed diagnostic notation (`{:#?}` and `EncodeFormat::DiagnosticPretty`) no longer has a trailing comma in arrays and maps. It was not valid, and could not be parsed again.
+
 ## 0.11.0 - 2027-01-01
 
 ### Added

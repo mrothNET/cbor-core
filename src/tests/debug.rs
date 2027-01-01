@@ -223,7 +223,7 @@ fn pretty_array() {
 [
     1,
     2,
-    3,
+    3
 ]";
     assert_eq!(format!("{value:#?}"), expected);
 }
@@ -234,7 +234,7 @@ fn pretty_map() {
     let expected = "\
 {
     1: \"one\",
-    2: \"two\",
+    2: \"two\"
 }";
     assert_eq!(format!("{value:#?}"), expected);
 }
@@ -247,8 +247,8 @@ fn pretty_nested_array() {
     1,
     [
         2,
-        3,
-    ],
+        3
+    ]
 ]";
     assert_eq!(format!("{value:#?}"), expected);
 }
@@ -260,8 +260,8 @@ fn pretty_map_with_array_value() {
 {
     \"k\": [
         1,
-        2,
-    ],
+        2
+    ]
 }";
     assert_eq!(format!("{value:#?}"), expected);
 }
@@ -280,7 +280,7 @@ fn pretty_tag_with_nested_array() {
     let expected = "\
 99([
     1,
-    2,
+    2
 ])";
     assert_eq!(format!("{value:#?}"), expected);
 }
