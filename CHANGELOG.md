@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.3 - 2027-01-01
+
+### Fixed
+
+- `Value::to_system_time` could panic on valid date/time text that `SystemTime` cannot represent on the current platform: dates before 1601 on Windows and before 1970 on `wasm32-unknown-unknown`. It now returns `Error::InvalidValue`.
+
 ## 0.10.2 - 2027-01-01
 
 ### Fixed

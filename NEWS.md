@@ -3,6 +3,14 @@
 A deterministic CBOR::Core encoder and decoder for Rust, tracking
 `draft-rundgren-cbor-core-25`.
 
+## 0.10.3
+
+- A maintenance release that completes the date/time fix of 0.10.2.
+  On Windows and on WebAssembly in the browser, converting a very
+  early date to the system time could still make a program panic.
+  It now reports an error. Updating is recommended for everyone who
+  handles data from untrusted sources on these platforms.
+
 ## 0.10.2
 
 - A maintenance release that makes the crate more robust against
