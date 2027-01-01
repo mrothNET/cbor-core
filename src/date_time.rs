@@ -1,6 +1,6 @@
 use std::time::{Duration, SystemTime};
 
-use crate::iso3339::Timestamp;
+use crate::iso3339::{Timestamp, date_to_days};
 use crate::{Error, Result, Value, tag};
 
 const LEAP_SECOND_DATES: [(u16, u8, u8); 27] = [
@@ -37,8 +37,9 @@ const LEAP_SECOND_DATES: [(u16, u8, u8); 27] = [
 ///
 /// Wraps an RFC 3339 (an ISO 8601 profile) UTC string suitable
 /// for CBOR tag 0. The string is validated on creation: the date
-/// must be within `0001-01-01T00:00:00Z` to `9999-12-31T23:59:59Z`,
-/// and follow RFC 3339 section 5.6 layout.
+/// must be within `0000-01-01T00:00:00Z` to `9999-12-31T23:59:59Z`
+/// after applying the time offset, and follow RFC 3339 section 5.6
+/// layout.
 ///
 /// Whole-second timestamps omit the fractional part. Sub-second
 /// timestamps include only the necessary digits (1-9, no trailing
@@ -46,7 +47,9 @@ const LEAP_SECOND_DATES: [(u16, u8, u8); 27] = [
 ///
 /// CBOR::Core references section 5.6 of RFC 3339, which allows
 /// leap seconds (second == 60). They are accepted only on the
-/// 27 currently known leap second dates.
+/// 27 currently known leap second dates, at 23:59:60 UTC. With a
+/// time offset, the same moment has another local time, such as
+/// `1990-12-31T15:59:60-08:00`.
 ///
 /// However, trying to convert a date/time value containing a
 /// leap second to `SystemTime` will fail with `Err(InvalidValue)`.
@@ -92,27 +95,34 @@ impl TryFrom<SystemTime> for DateTime {
 fn validate_date_time(s: &str) -> Result<()> {
     let ts: Timestamp = s.parse()?;
 
-    if ts.year > 9999 {
+    // The time offset can move a date into another year, so all checks
+    // are made in UTC.
+    let minutes = ts.utc_minutes();
+
+    if ts.second == 60 {
+        let (day, minute_of_day) = (minutes.div_euclid(1440), minutes.rem_euclid(1440));
+
+        let is_leap_second = minute_of_day == 1439
+            && LEAP_SECOND_DATES
+                .iter()
+                .any(|&(year, month, day_of_month)| day == date_to_days(year, month.into(), day_of_month.into()));
+
+        if !is_leap_second {
+            return Err(Error::InvalidValue);
+        }
+    }
+
+    // 0000-01-01T00:00:00Z to 9999-12-31T23:59:59Z
+    let first_minute = date_to_days(0, 1, 1) * 1440;
+    let last_minute = date_to_days(9999, 12, 31) * 1440 + 1439;
+
+    if !(first_minute..=last_minute).contains(&minutes)
+        || (minutes == last_minute && ts.second == 59 && ts.nano_seconds > 0)
+    {
         return Err(Error::InvalidValue);
     }
 
-    if ts.second == 60 {
-        if ts.hour != 23 || ts.minute != 59 {
-            return Err(Error::InvalidValue);
-        }
-
-        if !LEAP_SECOND_DATES.contains(&(ts.year, ts.month, ts.day)) {
-            return Err(Error::InvalidValue);
-        }
-    }
-
-    if ts.year < 9999 || ts.month < 12 || ts.day < 31 || ts.hour < 23 || ts.minute < 59 || ts.second < 59 {
-        Ok(())
-    } else if ts.second > 59 || (ts.nano_seconds > 0 && ts.offset == 0) || ts.offset < 0 {
-        Err(Error::InvalidValue)
-    } else {
-        Ok(())
-    }
+    Ok(())
 }
 
 // `unknown_lints`: older Clippy versions, including the MSRV, do not know this lint.

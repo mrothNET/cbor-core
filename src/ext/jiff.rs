@@ -19,9 +19,10 @@ fn zoned_from_str(s: &str) -> Result<Zoned> {
 
 fn timestamp_from_float(f: f64) -> Result<Timestamp> {
     if f.is_finite() && f >= 0.0 {
-        let secs = f.trunc() as i64;
-        let nanos = ((f - f.trunc()) * 1_000_000_000.0).round() as i32;
-        Timestamp::new(secs, nanos).or(Err(Error::InvalidValue))
+        // `Duration` carries into the seconds if the fraction rounds up.
+        let time = std::time::Duration::try_from_secs_f64(f).or(Err(Error::InvalidValue))?;
+        let secs = time.as_secs().try_into().or(Err(Error::InvalidValue))?;
+        Timestamp::new(secs, time.subsec_nanos() as i32).or(Err(Error::InvalidValue))
     } else {
         Err(Error::InvalidValue)
     }

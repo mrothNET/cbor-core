@@ -1347,3 +1347,97 @@ fn malformed_date_time_text_does_not_panic() {
         }
     }
 }
+
+#[test]
+fn date_time_rejects_signs_and_long_years() {
+    use crate::DateTime;
+
+    for text in [
+        "+2024-01-01T00:00:00Z",
+        "2024-+1-01T00:00:00Z",
+        "2024-01-+1T00:00:00Z",
+        "2024-01-01T+1:00:00Z",
+        "2024-01-01T00:+1:00Z",
+        "2024-01-01T00:00:+1Z",
+        "2024-01-01T00:00:00++1:00",
+        "2024-01-01T00:00:00+-1:00",
+        "2024-01-01T00:00:00-01:+1",
+    ] {
+        assert_eq!(DateTime::try_from(text), Err(Error::InvalidFormat), "{text}");
+    }
+
+    assert_eq!(DateTime::try_from("002024-01-01T00:00:00Z"), Err(Error::InvalidValue));
+}
+
+#[test]
+fn date_time_leap_second_with_offset() {
+    use crate::DateTime;
+
+    for text in [
+        "1990-12-31T23:59:60Z",
+        "1990-12-31T15:59:60-08:00", // example in RFC 3339
+        "1991-01-01T00:59:60+01:00",
+        "2015-07-01T05:29:60.5+05:30",
+    ] {
+        assert!(DateTime::try_from(text).is_ok(), "{text}");
+    }
+
+    for text in [
+        "1990-12-31T23:59:60-08:00",
+        "1990-12-31T23:59:60+01:00",
+        "1990-12-30T15:59:60-08:00",
+        "1990-12-31T15:58:60-08:00",
+    ] {
+        assert_eq!(DateTime::try_from(text), Err(Error::InvalidValue), "{text}");
+    }
+}
+
+#[test]
+fn date_time_range_applies_to_utc() {
+    use crate::DateTime;
+
+    for text in [
+        "0000-01-01T00:00:00Z",
+        "0000-01-01T01:00:00+01:00",
+        "9999-12-31T23:59:59Z",
+        "9999-12-31T22:59:59-01:00",
+        "9999-12-31T23:59:59.9+00:01",
+    ] {
+        assert!(DateTime::try_from(text).is_ok(), "{text}");
+    }
+
+    for text in [
+        "0000-01-01T00:59:59+01:00",
+        "9999-12-31T23:59:59.1Z",
+        "9999-12-31T22:59:59.1-01:00",
+        "9999-12-31T23:00:00-01:00",
+    ] {
+        assert_eq!(DateTime::try_from(text), Err(Error::InvalidValue), "{text}");
+    }
+}
+
+#[test]
+fn epoch_time_equality_matches_order_and_encoding() {
+    use crate::EpochTime;
+    use std::cmp::Ordering;
+
+    let int = EpochTime::try_from(1).unwrap();
+    let float = EpochTime::try_from(1.0).unwrap();
+    assert_ne!(int, float);
+    assert_eq!(int.cmp(&float), Ordering::Less);
+    assert_eq!(float.cmp(&int), Ordering::Greater);
+
+    let mut times: Vec<_> = [0.0, -0.0, 0.5, 1.0, 1.5]
+        .into_iter()
+        .map(|time| EpochTime::try_from(time).unwrap())
+        .chain([0, 1, 2].into_iter().map(|time| EpochTime::try_from(time).unwrap()))
+        .collect();
+    times.sort();
+
+    for (i, a) in times.iter().enumerate() {
+        for (j, b) in times.iter().enumerate() {
+            assert_eq!(a.cmp(b), i.cmp(&j), "{a:?} {b:?}");
+            assert_eq!(a == b, Value::from(*a).encode() == Value::from(*b).encode());
+        }
+    }
+}

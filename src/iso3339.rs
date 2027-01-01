@@ -12,7 +12,7 @@ use crate::Error;
 /// in the proleptic Gregorian calendar.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct Timestamp {
-    /// Year 0 – 9999 (even the proleptic Gregorian calendar starts at year 1)
+    /// Year 0 – 9999, the range of RFC 3339.
     pub year: u16,
     /// Month (1 – 12).
     pub month: u8,
@@ -85,6 +85,12 @@ impl Timestamp {
             offset: 0,
         })
     }
+
+    /// Full minutes between the Unix epoch and this timestamp, in UTC.
+    pub fn utc_minutes(&self) -> i64 {
+        let days = date_to_days(self.year, self.month.into(), self.day.into());
+        days * 1440 + i64::from(self.hour) * 60 + i64::from(self.minute) - i64::from(self.offset)
+    }
 }
 
 impl fmt::Display for Timestamp {
@@ -113,9 +119,10 @@ impl fmt::Display for Timestamp {
         }
 
         if offset != 0 {
-            let hours = offset / 60;
-            let mins = (offset % 60).abs();
-            write!(f, "{hours:+03}:{mins:02}")
+            let sign = if offset < 0 { '-' } else { '+' };
+            let hours = offset.abs() / 60;
+            let mins = offset.abs() % 60;
+            write!(f, "{sign}{hours:02}:{mins:02}")
         } else {
             f.write_str("Z")
         }
@@ -132,10 +139,7 @@ impl TryFrom<Timestamp> for SystemTime {
             return Err(Error::InvalidValue);
         }
 
-        let days = date_to_days(ts.year, ts.month as u32, ts.day as u32);
-        let total_secs: i64 = days * 86400
-            + i64::from(ts.hour as u32 * 3600 + ts.minute as u32 * 60 + ts.second as u32)
-            - i64::from(ts.offset * 60);
+        let total_secs = ts.utc_minutes() * 60 + i64::from(ts.second);
 
         // The range of SystemTime depends on the platform. On Windows, for
         // example, it starts in the year 1601.
@@ -160,7 +164,8 @@ impl FromStr for Timestamp {
     /// Accepts both `Z`/`z` and numeric offsets (`+HH:MM`, `-HH:MM`).
     /// Both upper and lower case `T` and `Z` are accepted.
     ///
-    /// The year field has variable length (at least 4 digits).
+    /// The year must have exactly 4 digits. Longer years are reported as
+    /// [`Error::InvalidValue`].
     ///
     /// Accepts timestamps with no sub-second part (`…ssZ`) up to full
     /// nanosecond precision (`…ss.nnnnnnnnnZ`).
@@ -235,13 +240,13 @@ impl FromStr for Timestamp {
             }
 
             let hours = str::from_utf8(&rest[1..3]).or(Err(Error::InvalidFormat))?;
-            let hours: i32 = hours.parse().or(Err(Error::InvalidFormat))?;
+            let hours = parse_u32(hours)? as i32;
             if hours > 23 {
                 return Err(Error::InvalidValue);
             }
 
             let mins = str::from_utf8(&rest[4..]).or(Err(Error::InvalidFormat))?;
-            let mins: i32 = mins.parse().or(Err(Error::InvalidFormat))?;
+            let mins = parse_u32(mins)? as i32;
             if mins > 59 {
                 return Err(Error::InvalidValue);
             }
@@ -258,7 +263,7 @@ impl FromStr for Timestamp {
         };
 
         // Validate fields
-        if !(0..=9999).contains(&year) {
+        if dash_pos != 4 {
             return Err(Error::InvalidValue);
         }
         if !(1..=12).contains(&month) {
@@ -294,8 +299,14 @@ impl FromStr for Timestamp {
 // Internal helpers
 // ---------------------------------------------------------------------------
 
+/// Parse a number that consists of ASCII digits only. Unlike
+/// `u32::from_str`, this rejects a leading `+`.
 fn parse_u32(s: &str) -> Result<u32, Error> {
-    s.parse().or(Err(Error::InvalidFormat))
+    if s.bytes().all(|b| b.is_ascii_digit()) {
+        s.parse().or(Err(Error::InvalidFormat))
+    } else {
+        Err(Error::InvalidFormat)
+    }
 }
 
 fn is_leap_year(year: u32) -> bool {
@@ -313,7 +324,7 @@ fn days_in_month(year: u32, month: u32) -> u32 {
 }
 
 /// Convert `(year, month, day)` to days since Unix epoch.
-fn date_to_days(year: u16, month: u32, day: u32) -> i64 {
+pub(crate) fn date_to_days(year: u16, month: u32, day: u32) -> i64 {
     let year = if month <= 2 { year as i64 - 1 } else { year as i64 };
 
     let era = year.div_euclid(400);

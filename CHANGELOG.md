@@ -10,6 +10,12 @@
 
 - `cbor2diag` example accepts multiple hex arguments, concatenated into one input before decoding.
 - The serde `deserialize_any` path no longer maps arbitrary CBOR simple values to a `u8`. Null and booleans are handled as before; any other simple value now reports an incompatible value instead of being silently turned into a number.
+- `DateTime` follows RFC 3339 more closely. It rejects signs inside of number fields and years with more than four digits. The time offset is taken into account for leap seconds and for the range of valid dates.
+- `EpochTime` values that encode differently are no longer equal or ordered as equal: an integer sorts before a float for the same time. `EpochTime` also implements `Hash`.
+
+### Fixed
+
+- Converting a float epoch time to `chrono` and `jiff` types failed if its fraction rounds up to a full second.
 
 ## 0.10.3 - 2027-01-01
 

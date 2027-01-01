@@ -8,9 +8,10 @@ fn date_time_from_str(s: &str) -> Result<DateTime<FixedOffset>> {
 
 fn date_time_from_float(f: f64) -> Result<DateTime<Utc>> {
     if f.is_finite() && f >= 0.0 {
-        let secs = f.trunc() as i64;
-        let nanos = ((f - f.trunc()) * 1_000_000_000.0).round() as u32;
-        DateTime::from_timestamp(secs, nanos).ok_or(Error::InvalidValue)
+        // `Duration` carries into the seconds if the fraction rounds up.
+        let time = std::time::Duration::try_from_secs_f64(f).or(Err(Error::InvalidValue))?;
+        let secs = time.as_secs().try_into().or(Err(Error::InvalidValue))?;
+        DateTime::from_timestamp(secs, time.subsec_nanos()).ok_or(Error::InvalidValue)
     } else {
         Err(Error::InvalidValue)
     }

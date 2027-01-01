@@ -201,3 +201,19 @@ fn tag0_cross_decode() {
         assert_eq!(j.subsec_nanosecond(), nanos as i32);
     }
 }
+
+#[test]
+fn float_epoch_rounds_up_to_the_next_second() {
+    let value = Value::tag(1, 1.999_999_999_9);
+
+    let time = value.to_system_time().unwrap();
+    assert_eq!(time, std::time::UNIX_EPOCH + std::time::Duration::from_secs(2));
+
+    let chrono = chrono::DateTime::<chrono::Utc>::try_from(&value).unwrap();
+    let jiff = jiff::Timestamp::try_from(&value).unwrap();
+    let time = time::UtcDateTime::try_from(&value).unwrap();
+
+    assert_eq!(chrono.timestamp_nanos_opt(), Some(2_000_000_000));
+    assert_eq!(jiff.as_nanosecond(), 2_000_000_000);
+    assert_eq!(time.unix_timestamp_nanos(), 2_000_000_000);
+}

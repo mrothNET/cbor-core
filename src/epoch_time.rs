@@ -1,8 +1,9 @@
+use std::cmp::Ordering;
 use std::time::{Duration, SystemTime};
 
 use crate::{Error, Result, Value, tag};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy)]
 enum Inner {
     Int(u64),
     Float(f64),
@@ -19,26 +20,37 @@ enum Inner {
 /// Whole-second values are stored as integers; sub-second values
 /// (from floats or `SystemTime` with nanoseconds) are stored as
 /// floats. Converting to [`Value`] produces a tag 1 wrapper.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+///
+/// Values are ordered by time. An integer and a float for the same
+/// time have different encodings, so they are not equal; the integer
+/// is ordered first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EpochTime(Inner);
 
-impl Eq for Inner {} // our f64 is always finite
+// Consistent with `Ord`, and with the encoding: 0.0 and -0.0 differ.
+impl PartialEq for Inner {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Inner {}
 
 impl Ord for Inner {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+    fn cmp(&self, other: &Self) -> Ordering {
         match (self, other) {
             (Self::Int(a), Self::Int(b)) => a.cmp(b),
             (Self::Float(a), Self::Float(b)) => a.total_cmp(b),
             // Max epoch value (253402300799) fits in 38 bits, well within f64's
             // 52-bit mantissa, so the cast is always exact.
-            (Self::Int(a), Self::Float(b)) => (*a as f64).total_cmp(b),
-            (Self::Float(a), Self::Int(b)) => a.total_cmp(&(*b as f64)),
+            (Self::Int(a), Self::Float(b)) => (*a as f64).total_cmp(b).then(Ordering::Less),
+            (Self::Float(a), Self::Int(b)) => a.total_cmp(&(*b as f64)).then(Ordering::Greater),
         }
     }
 }
 
 impl PartialOrd for Inner {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
