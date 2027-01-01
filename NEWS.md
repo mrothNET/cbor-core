@@ -3,6 +3,14 @@
 A deterministic CBOR::Core encoder and decoder for Rust, tracking
 `draft-rundgren-cbor-core-25`.
 
+## 0.11.1
+
+- Pretty-printed diagnostic notation is now valid and can be
+  parsed again. It had an extra comma after the last item of
+  arrays and maps.
+- Randomized tests now check every change for crashes and for
+  inconsistent results.
+
 ## 0.11.0
 
 - With the serde integration, a single binary item can now be read
