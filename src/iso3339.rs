@@ -137,15 +137,18 @@ impl TryFrom<Timestamp> for SystemTime {
             + i64::from(ts.hour as u32 * 3600 + ts.minute as u32 * 60 + ts.second as u32)
             - i64::from(ts.offset * 60);
 
+        // The range of SystemTime depends on the platform. On Windows, for
+        // example, it starts in the year 1601.
         let result = if total_secs >= 0 {
-            SystemTime::UNIX_EPOCH + Duration::new(total_secs as u64, ts.nano_seconds)
+            SystemTime::UNIX_EPOCH.checked_add(Duration::new(total_secs as u64, ts.nano_seconds))
         } else if ts.nano_seconds == 0 {
-            SystemTime::UNIX_EPOCH - Duration::from_secs((-total_secs) as u64)
+            SystemTime::UNIX_EPOCH.checked_sub(Duration::from_secs((-total_secs) as u64))
         } else {
-            SystemTime::UNIX_EPOCH - Duration::new((-total_secs - 1) as u64, 1_000_000_000 - ts.nano_seconds)
+            let duration = Duration::new((-total_secs - 1) as u64, 1_000_000_000 - ts.nano_seconds);
+            SystemTime::UNIX_EPOCH.checked_sub(duration)
         };
 
-        Ok(result)
+        result.ok_or(Error::InvalidValue)
     }
 }
 
@@ -395,6 +398,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "SystemTime starts in the year 1601")]
     fn try_new_year_zero() {
         let days = -date_to_days(1, 1, 1);
         let t = UNIX_EPOCH - Duration::from_secs((days + 365) as u64 * 86400);
@@ -414,6 +418,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "SystemTime has a resolution of 100 ns")]
     fn display_with_nanoseconds() {
         assert_eq!(
             Timestamp::try_new(from_secs_nanos(946_684_800, 123_456_789))
@@ -579,6 +584,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "SystemTime has a resolution of 100 ns")]
     fn format_with_nanoseconds() {
         assert_eq!(
             to_string(from_secs_nanos(946_684_800, 123_456_789)),
@@ -587,11 +593,13 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "SystemTime has a resolution of 100 ns")]
     fn format_with_leading_zero_nanos() {
         assert_eq!(to_string(from_secs_nanos(0, 1)), "1970-01-01T00:00:00.000000001Z");
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "SystemTime has a resolution of 100 ns")]
     fn format_with_max_nanos() {
         assert_eq!(
             to_string(from_secs_nanos(0, 999_999_999)),
@@ -758,9 +766,21 @@ mod tests {
     fn parse_accepts_year_before_unix_epoch() {
         let t = parse("1969-12-31T23:59:59Z").unwrap();
         assert_eq!(t, UNIX_EPOCH - Duration::from_secs(1));
+    }
 
-        let t = parse("0001-01-01T00:00:00Z").unwrap();
-        assert_eq!(to_string(t), "0001-01-01T00:00:00Z");
+    #[test]
+    fn early_dates_do_not_panic() {
+        for s in [
+            "0001-01-01T00:00:00Z",
+            "1600-12-31T23:59:59.5Z",
+            "1601-01-01T00:00:00+00:01",
+        ] {
+            let timestamp: Timestamp = s.parse().unwrap();
+            match SystemTime::try_from(timestamp) {
+                Ok(time) => assert_eq!(SystemTime::try_from(Timestamp::try_new(time).unwrap()), Ok(time)),
+                Err(error) => assert!(cfg!(windows) && error == Error::InvalidValue, "{s}: {error:?}"),
+            }
+        }
     }
 
     #[test]
@@ -795,6 +815,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "SystemTime has a resolution of 100 ns")]
     fn round_trip_pre_epoch() {
         let s = "1900-06-15T12:30:45.123456789Z";
         let t = parse(s).unwrap();
@@ -839,6 +860,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "SystemTime starts in the year 1601")]
     fn format_year_0001() {
         let days = -date_to_days(1, 1, 1);
         let t = UNIX_EPOCH - Duration::from_secs(days as u64 * 86400);
@@ -846,6 +868,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "SystemTime has a resolution of 100 ns")]
     fn format_year_9999_last_nanosecond() {
         let secs = date_to_days(9999, 12, 31) * 86400 + 86399;
         assert_eq!(
@@ -855,6 +878,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "SystemTime starts in the year 1601")]
     fn format_year_0000() {
         let days = -date_to_days(1, 1, 1);
         let t = UNIX_EPOCH - Duration::from_secs((days + 1) as u64 * 86400);
