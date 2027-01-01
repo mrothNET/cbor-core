@@ -3,6 +3,21 @@
 A deterministic CBOR::Core encoder and decoder for Rust, tracking
 `draft-rundgren-cbor-core-25`.
 
+## 0.11.0
+
+- With the serde integration, a single binary item can now be read
+  directly into a Rust type, without building a generic value
+  first. This takes far less memory for large data, and strings
+  can borrow from the input. All strict checks still apply.
+- Validation is more precise. Date/time text follows the standard
+  more closely, including leap seconds with a time offset, and
+  diagnostic notation no longer accepts big integers that the
+  decoder would reject.
+- Simple values that serde has no equivalent for are now an error
+  instead of being turned into a number.
+- The README was rewritten, and every change is now tested on
+  Linux, Windows, and macOS.
+
 ## 0.10.3
 
 - A maintenance release that completes the date/time fix of 0.10.2.
