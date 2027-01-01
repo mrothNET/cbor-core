@@ -109,6 +109,9 @@
 //! During serialization, tags are only emitted for big integers that
 //! exceed the `u64`/`i64` range; all other values are untagged.
 //!
+//! Simple values other than `null`, `true`, and `false` are an error
+//! in both directions.
+//!
 //! Tagged values and arbitrary simple values cannot be created through
 //! the serde interface. For full control over the encoded CBOR
 //! structure, build [`Value`]s directly using the constructors on
@@ -227,7 +230,7 @@ impl<'a> Serialize for Value<'a> {
             Value::SimpleValue(sv) => match sv.data_type() {
                 crate::DataType::Null => serializer.serialize_unit(),
                 crate::DataType::Bool => serializer.serialize_bool(sv.to_bool().unwrap()),
-                _ => serializer.serialize_u8(sv.to_u8()),
+                _ => Err(ser::Error::custom("CBOR simple value is not supported by serde")),
             },
             Value::Unsigned(n) => serializer.serialize_u64(*n),
             Value::Negative(n) => {

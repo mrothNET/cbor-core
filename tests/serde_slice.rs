@@ -479,3 +479,14 @@ fn a_visitor_message_is_not_a_decode_error() {
     let borrowed = opts.deserialize::<&str>(bytes).unwrap();
     assert_eq!(borrowed.as_ptr(), bytes[1..].as_ptr());
 }
+
+#[test]
+fn simple_values_without_serde_equivalent_cannot_be_serialized() {
+    let value = Value::simple_value(99);
+    assert!(Value::serialized(&value).is_err());
+    assert!(Value::serialized(&Value::array([value])).is_err());
+
+    for value in [Value::null(), Value::from(true), Value::from(false)] {
+        assert_eq!(Value::serialized(&value).unwrap(), value);
+    }
+}
