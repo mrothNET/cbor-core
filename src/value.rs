@@ -1898,7 +1898,9 @@ impl<'a> Value<'a> {
     /// * [`Error::IncompatibleType`] for values that are neither
     ///   numeric nor text.
     /// * [`Error::InvalidValue`] if a numeric value is out of range
-    ///   (including negative values).
+    ///   (including negative values), or if [`SystemTime`] cannot
+    ///   represent a date/time string on the current platform, such as
+    ///   dates before the year 1601 on Windows.
     /// * [`Error::InvalidFormat`] if a text string is not a valid
     ///   RFC 3339 timestamp. Leap seconds (`:60`) are rejected because
     ///   [`SystemTime`] cannot represent them.
