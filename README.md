@@ -1,164 +1,149 @@
 # cbor-core
 
-A Rust implementation of [CBOR::Core](https://www.ietf.org/archive/id/draft-rundgren-cbor-core-25.html),
-the deterministic subset of CBOR (RFC 8949). Encoding produces the
-canonical form; the decoder rejects input that deviates, with opt-in
-normalization for non-canonical sources.
+[![crates.io](https://img.shields.io/crates/v/cbor-core.svg)](https://crates.io/crates/cbor-core)
+[![docs.rs](https://img.shields.io/docsrs/cbor-core)](https://docs.rs/cbor-core)
+[![CI](https://github.com/mrothNET/cbor-core/actions/workflows/ci.yml/badge.svg)](https://github.com/mrothNET/cbor-core/actions/workflows/ci.yml)
 
-The central type is `Value`. It can be constructed, inspected,
-modified in place, encoded to bytes, and decoded back. The API
-follows CBOR's own shape, so tagged values, simple values, and
-arbitrary map keys stay directly reachable.
+Deterministic CBOR for Rust, with a focus on security and correctness.
 
-Decoding from a byte slice is zero-copy: text and byte strings
-in the result borrow from the input.
+CBOR is a compact binary format with a data model similar to JSON, but it
+allows several encodings of the same value. That gets in the way when data
+is signed, hashed, or compared. This crate implements
+[CBOR::Core](https://www.ietf.org/archive/id/draft-rundgren-cbor-core-25.html),
+a profile of [RFC 8949](https://www.rfc-editor.org/rfc/rfc8949.html) with
+exactly one encoding per value.
 
-To map custom Rust types to CBOR instead, enable the `serde` feature.
-Use `cbor_core::serde::from_slice` for one strict binary item. It
-deserializes directly into the target type without building a `Value`
-tree. The decoder validates skipped fields and rejects trailing bytes.
+- **Deterministic:** The same data always results in the same bytes.
+- **Strict, but configurable:** Any other encoding is rejected by default.
+  Each rule can be relaxed; such input is then normalized.
+- **Zero-copy:** Strings decoded from a byte slice borrow from the input.
+- **Robust:** Made for untrusted input, with limits on nesting, length, and
+  memory.
+- **Exact:** Integers of any size, unchanged NaN payloads, and no silent
+  truncation of numbers.
+- **Lean:** No unsafe code and no mandatory dependencies.
 
-```rust
-use cbor_core::serde::from_slice;
+## Installation
 
-let pair: (&str, u8) = from_slice(b"\x82\x62hi\x18\x2a").unwrap();
-assert_eq!(pair, ("hi", 42));
+```sh
+cargo add cbor-core
 ```
 
-`DecodeOptions::deserialize` lets you set limits for the same operation.
-Both entry points return `DeserializeError` to distinguish a CBOR error
-from a valid item rejected by the target type. You can convert either
-kind of error to `SerdeError` with `?` in a function returning that error.
-For lenient decoding, other input formats, or a reader, decode into a
-`Value` first and use `Value::deserialized`.
+Add `--features serde` to convert your own types.
 
-The API is not stable yet and may change in future releases.
-
-## Usage
+## Example
 
 ```rust
-use cbor_core::{Value, array, map};
+use cbor_core::{DecodeOptions, Strictness, Value, map};
 
-let value = map! {
-    1 => "hello",
-    2 => array![10, 20, 30],
-};
-
+let value = map! { "to" => "alice", "amount" => 100 };
 let bytes = value.encode();
-let decoded = Value::decode(&bytes).unwrap();
-assert_eq!(value, decoded);
+assert_eq!(Value::decode(&bytes), Ok(value));
 
-// Diagnostic notation round-trips through Debug / FromStr
-let text = format!("{value:?}");
-let parsed: Value = text.parse().unwrap();
-assert_eq!(value, parsed);
+// The number 100, encoded longer than necessary
+let input = b"\x19\x00\x64";
+
+// By default, this is an error.
+assert!(Value::decode(input).is_err());
+
+// On request, it is accepted and normalized.
+let lenient = DecodeOptions::new().strictness(Strictness::LENIENT);
+assert_eq!(lenient.decode(input), Ok(Value::from(100)));
 ```
 
-Arrays and maps can also be built from standard Rust collections
-(`Vec`, `BTreeMap`, `HashMap`, slices of pairs), and values can be
-modified in place through the `as_*_mut()` accessors. See the
-documentation on `Value` for the full API.
+`Value` holds any CBOR item, including tags and maps with arbitrary keys.
+It can be built, inspected, and modified in place. The
+[documentation](https://docs.rs/cbor-core) has examples for all of this.
 
-## Capabilities
+## Your own types
 
-Encoding is deterministic: integers and floats use their shortest
-form, and map keys are sorted in canonical order. The decoder
-rejects input that deviates. NaN payloads, including signaling NaNs,
-survive round-trips bit-for-bit.
-
-The decoder can be configured to accept and normalize
-non-deterministic input, including the indefinite-length forms
-from RFC 8949.
-
-All CBOR::Core types are covered: integers, IEEE 754 floats (half,
-single, double), byte strings, text strings, arrays, maps, tagged
-values (with first-class big integers and timestamps), and simple
-values (null, booleans, custom code points).
-
-Multi-item streams (RFC 8742) decode through `SequenceDecoder` for
-byte slices and `SequenceReader` for `io::Read` sources.
-
-The implementation targets `draft-rundgren-cbor-core-25` and passes
-all test vectors from Appendix A of that specification, including
-rejection of non-deterministic encodings.
-
-## Diagnostic notation
-
-`Value` implements both directions of CBOR::Core diagnostic notation
-(Section 2.3.6 of the draft):
-
-- `Debug` prints diagnostic text. `{:#?}` indents nested arrays and maps.
-- `FromStr` parses diagnostic text back into a `Value`.
-
-For tests and fixtures, parsing is often the shortest way to write a `Value`:
+With the `serde` feature, your types convert to CBOR and back:
 
 ```rust
-use cbor_core::Value;
+use cbor_core::{Value, serde::from_slice};
+use serde::{Deserialize, Serialize};
 
-let diag = r#"{
-    "iss": "https://issuer.example",
-    "sub": "user-42",
-    "iat": 1700000000,
-    "cnf": {
-        "kty": "OKP",
-        "crv": "Ed25519",
-        "x":   h'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a'
-    },
-    "scope": ["read", "write"]
-}"#;
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Payment<'a> {
+    to: &'a str,
+    amount: u64,
+}
 
-let cert: Value = diag.parse().unwrap();
+let payment = Payment { to: "alice", amount: 100 };
 
-assert_eq!(cert["cnf"]["crv"].as_str(), Ok("Ed25519"));
+let bytes = Value::serialized(&payment).unwrap().encode();
+assert_eq!(from_slice::<Payment>(&bytes).unwrap(), payment);
 ```
 
-The parser supports the full grammar:
-
-- arbitrary-precision integers in any base, with `_` separators
-- floats: decimal, scientific, `NaN`, `Infinity`, or `float'<hex>'` bit patterns
-- text strings with JSON-style escapes
-- byte strings: `h'...'`, `b64'...'`, `'...'`, or `<<...>>` for embedded CBOR
-- arrays, maps, tagged values, simple values, and comments
-
-Input may be non-canonical; the parser sorts map keys and rejects
-duplicates, producing a canonical `Value`.
+`from_slice` reads strictly and directly into the target type, without
+building a `Value` first. `DecodeOptions::deserialize` does the same with
+your own limits. To read lenient input into your types, decode it to a
+`Value` and use `Value::deserialized`.
 
 ## Security
 
-The decoder rejects malicious input:
+The decoder is made for data from untrusted sources:
 
-- Nesting depth for arrays, maps, and tags is limited to 200 levels.
-- Declared lengths for arrays, maps, byte strings, and text strings are
-  capped at 1 billion.
-- Pre-allocated capacity is bounded to 100 MB per decode call.
-- Declared lengths that exceed the available data produce an error.
+- **No ambiguity:** In strict mode, there is only one accepted encoding for
+  a value. Nobody can change the bytes of a signed or hashed item without
+  changing its content.
+- **Bounded resources:** Nesting depth, lengths, and the memory reserved in
+  advance are limited. The defaults are generous; lower them if you know
+  how large your data can get.
+- **Errors instead of surprises:** Truncated input, trailing bytes, invalid
+  UTF-8, and duplicate map keys are reported as errors.
+- **Memory safety:** The crate forbids unsafe code.
 
-These are the defaults; `DecodeOptions` overrides them per-decode.
+Please report vulnerabilities
+[privately on GitHub](https://github.com/mrothNET/cbor-core/security/advisories/new),
+not as a public issue.
 
-## Optional features
+## Configuring the decoder
 
-Optional integration with external crates. To enable an integration,
-add the relevant feature flag to `Cargo.toml`.
+`DecodeOptions` controls what the decoder accepts:
 
-| Feature name    | Enables                                                                                           |
-| --------------- | ------------------------------------------------------------------------------------------------- |
-| `serde`         | `Serialize`/`Deserialize` for `Value`, `serde::from_slice`, conversions to and from `Value`          |
-| `chrono`        | Conversions between `chrono::DateTime` and `DateTime`/`EpochTime`/`Value`                         |
-| `time`          | Conversions between `time::UtcDateTime`/`time::OffsetDateTime` and `DateTime`/`EpochTime`/`Value` |
-| `jiff`          | Conversions between `jiff::Timestamp`/`jiff::Zoned` and `DateTime`/`EpochTime`/`Value`            |
-| `half`          | `From`/`TryFrom` conversions between `Float`/`Value` and `half::f16`                              |
-| `num-bigint`    | `From`/`TryFrom` conversions between `Value` and `num_bigint::BigInt`/`BigUint`                   |
-| `crypto-bigint` | `From`/`TryFrom` conversions between `Value` and `crypto_bigint::Uint`/`Int`/`NonZero`            |
-| `rug`           | `From`/`TryFrom` conversions between `Value` and `rug::Integer`                                   |
+| Setting           | Default           | Purpose                                                      |
+| ----------------- | ----------------- | ------------------------------------------------------------ |
+| `strictness`      | everything strict | Which deviations from the deterministic encoding are allowed |
+| `recursion_limit` | 200               | Nesting depth of arrays, maps, and tags                      |
+| `length_limit`    | 1 billion         | Length of strings, arrays, and maps                          |
+| `oom_mitigation`  | 100 MB            | Memory reserved before the data has arrived                  |
+| `format`          | binary            | Binary, hexadecimal, or diagnostic notation                  |
 
-## Design notes
+`Strictness` has a switch for each rule: integers and floats that are not
+in their shortest form, oversized big integers, unsorted map keys,
+duplicate map keys, and indefinite lengths.
 
-For detailed notes on design decisions and trade-offs, see
-[DESIGN-NOTES.md](DESIGN-NOTES.md).
+## More features
 
-## Changelog
+- Diagnostic notation, the readable text form of CBOR, can be printed and
+  parsed. This is handy for logs, tests, and configuration.
+- CBOR sequences (RFC 8742) can be read and written item by item.
+- Input can come from byte slices or any `io::Read` source.
 
-See [CHANGELOG.md](CHANGELOG.md) for a summary of changes per release.
+Optional integrations with other crates:
+
+| Cargo feature   | Adds                                                                   |
+| --------------- | ---------------------------------------------------------------------- |
+| `serde`         | `Serialize` and `Deserialize` support for `Value` and your own types   |
+| `chrono`        | Conversions for `chrono::DateTime`                                     |
+| `time`          | Conversions for `time::UtcDateTime` and `time::OffsetDateTime`         |
+| `jiff`          | Conversions for `jiff::Timestamp` and `jiff::Zoned`                    |
+| `half`          | Conversions for `half::f16`                                            |
+| `num-bigint`    | Conversions for `num_bigint::BigInt` and `BigUint`                     |
+| `crypto-bigint` | Conversions for `crypto_bigint::Uint`, `Int`, and `NonZero`            |
+| `rug`           | Conversions for `rug::Integer`                                         |
+
+## Status
+
+The API is not stable yet. Breaking changes only come with a new minor
+version (0.x) and are listed in the [changelog](CHANGELOG.md);
+[NEWS.md](NEWS.md) has a short summary.
+
+CBOR::Core is an individual Internet-Draft, not an RFC. This crate follows
+revision 25 and passes all of its test vectors.
+
+Background on design decisions is in [DESIGN-NOTES.md](DESIGN-NOTES.md).
 
 ## License
 

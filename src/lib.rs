@@ -360,3 +360,8 @@ pub use serde::SerdeError;
 
 #[cfg(test)]
 mod tests;
+
+/// Runs the examples in the README as tests.
+#[cfg(all(doctest, feature = "serde"))]
+#[doc = include_str!("../README.md")]
+struct Readme;
