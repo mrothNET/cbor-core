@@ -10,6 +10,15 @@ use crate::{
     util::{trim_leading_zeros, u64_from_slice},
 };
 
+/// A decoded leaf or a definite-length container whose children
+/// still have to be read. Both the tree and Serde paths use this.
+pub(crate) enum Item<'a> {
+    Scalar(Value<'a>),
+    Array(u64),
+    Map(u64),
+    Tag(u64),
+}
+
 /// Configuration for CBOR decoding.
 ///
 /// `DecodeOptions` controls the input format ([`Binary`](Format::Binary),
@@ -573,44 +582,9 @@ impl DecodeOptions {
         R: MyReader<'a>,
         R::Error: From<Error>,
     {
-        let is_float = head.initial_byte.major() == Major::SimpleOrFloat
-            && matches!(head.argument, Argument::U16(_) | Argument::U32(_) | Argument::U64(_));
-
-        if !is_float && !head.argument.is_deterministic() && !self.strictness.allow_non_shortest_integers {
-            return Err(Error::NonDeterministic.into());
-        }
-
-        let this = match head.initial_byte.major() {
-            Major::Unsigned => Value::Unsigned(head.value()),
-            Major::Negative => Value::Negative(head.value()),
-
-            Major::ByteString => {
-                let len = head.value();
-                if len > self.length_limit {
-                    return Err(Error::LengthTooLarge.into());
-                }
-                Value::ByteString(reader.read_cow(len, oom_mitigation)?)
-            }
-
-            Major::TextString => {
-                let len = head.value();
-                if len > self.length_limit {
-                    return Err(Error::LengthTooLarge.into());
-                }
-                let text = match reader.read_cow(len, oom_mitigation)? {
-                    Cow::Borrowed(bytes) => Cow::Borrowed(std::str::from_utf8(bytes).map_err(Error::from)?),
-                    Cow::Owned(bytes) => Cow::Owned(String::from_utf8(bytes).map_err(Error::from)?),
-                };
-                Value::TextString(text)
-            }
-
-            Major::Array => {
-                let value = head.value();
-
-                if value > self.length_limit {
-                    return Err(Error::LengthTooLarge.into());
-                }
-
+        let this = match self.decode_head(head, reader, oom_mitigation)? {
+            Item::Scalar(value) => value,
+            Item::Array(value) => {
                 let Some(recursion_limit) = recursion_limit.checked_sub(1) else {
                     return Err(Error::NestingTooDeep.into());
                 };
@@ -628,13 +602,7 @@ impl DecodeOptions {
                 Value::Array(vec)
             }
 
-            Major::Map => {
-                let value = head.value();
-
-                if value > self.length_limit {
-                    return Err(Error::LengthTooLarge.into());
-                }
-
+            Item::Map(value) => {
                 let Some(recursion_limit) = recursion_limit.checked_sub(1) else {
                     return Err(Error::NestingTooDeep.into());
                 };
@@ -649,40 +617,60 @@ impl DecodeOptions {
                 Value::Map(map)
             }
 
-            Major::Tag => {
-                let Some(recursion_limit) = recursion_limit.checked_sub(1) else {
-                    return Err(Error::NestingTooDeep.into());
-                };
-
-                let tag_number = head.value();
-                let tag_content = self.do_read(reader, recursion_limit, oom_mitigation)?;
-
-                // Big integer canonicalization (tag 2 / tag 3): the
-                // payload must be a byte string longer than 8 bytes
-                // (otherwise the value fits in u64) with no leading
-                // zero byte.
-
-                let normalize = match tag_number {
-                    POS_BIG_INT => Some(Normalize::PosBigInt),
-                    NEG_BIG_INT => Some(Normalize::NegBigInt),
-                    _ => None,
-                };
-
-                if let Some(normalize) = normalize
-                    && let Value::ByteString(bytes) = tag_content
-                {
-                    let canonical = bytes.len() > 8 && bytes[0] != 0;
-                    if canonical {
-                        Value::Tag(tag_number, Box::new(Value::ByteString(bytes)))
-                    } else if self.strictness.allow_oversized_bigints {
-                        normalize_bigint(normalize, bytes)
-                    } else {
-                        return Err(Error::NonDeterministic.into());
-                    }
-                } else {
-                    Value::Tag(tag_number, Box::new(tag_content))
-                }
+            Item::Tag(number) => {
+                let depth = recursion_limit.checked_sub(1).ok_or(Error::NestingTooDeep)?;
+                let content = self.do_read(reader, depth, oom_mitigation)?;
+                self.finish_tag(number, content)?
             }
+        };
+        Ok(this)
+    }
+
+    pub(crate) fn decode_head<'a, R>(
+        &self,
+        head: Head,
+        reader: &mut R,
+        oom_mitigation: usize,
+    ) -> std::result::Result<Item<'a>, R::Error>
+    where
+        R: MyReader<'a>,
+        R::Error: From<Error>,
+    {
+        let is_float = head.initial_byte.major() == Major::SimpleOrFloat
+            && matches!(head.argument, Argument::U16(_) | Argument::U32(_) | Argument::U64(_));
+
+        if !is_float && !head.argument.is_deterministic() && !self.strictness.allow_non_shortest_integers {
+            return Err(Error::NonDeterministic.into());
+        }
+
+        let major = head.initial_byte.major();
+        if matches!(major, Major::ByteString | Major::TextString | Major::Array | Major::Map)
+            && head.value() > self.length_limit
+        {
+            return Err(Error::LengthTooLarge.into());
+        }
+
+        let this = match major {
+            Major::Unsigned => Value::Unsigned(head.value()),
+            Major::Negative => Value::Negative(head.value()),
+
+            Major::ByteString => {
+                let len = head.value();
+                Value::ByteString(reader.read_cow(len, oom_mitigation)?)
+            }
+
+            Major::TextString => {
+                let len = head.value();
+                let text = match reader.read_cow(len, oom_mitigation)? {
+                    Cow::Borrowed(bytes) => Cow::Borrowed(std::str::from_utf8(bytes).map_err(Error::from)?),
+                    Cow::Owned(bytes) => Cow::Owned(String::from_utf8(bytes).map_err(Error::from)?),
+                };
+                Value::TextString(text)
+            }
+
+            Major::Array => return Ok(Item::Array(head.value())),
+            Major::Map => return Ok(Item::Map(head.value())),
+            Major::Tag => return Ok(Item::Tag(head.value())),
 
             Major::SimpleOrFloat => match head.argument {
                 Argument::None => Value::SimpleValue(SimpleValue(head.initial_byte.info())),
@@ -696,7 +684,35 @@ impl DecodeOptions {
             },
         };
 
-        Ok(this)
+        Ok(Item::Scalar(this))
+    }
+
+    pub(crate) fn finish_tag<'a>(&self, tag_number: u64, tag_content: Value<'a>) -> Result<Value<'a>> {
+        // Big integer canonicalization (tag 2 / tag 3): the
+        // payload must be a byte string longer than 8 bytes
+        // (otherwise the value fits in u64) with no leading
+        // zero byte.
+
+        let normalize = match tag_number {
+            POS_BIG_INT => Some(Normalize::PosBigInt),
+            NEG_BIG_INT => Some(Normalize::NegBigInt),
+            _ => None,
+        };
+
+        if let Some(normalize) = normalize
+            && let Value::ByteString(bytes) = tag_content
+        {
+            let canonical = bytes.len() > 8 && bytes[0] != 0;
+            if canonical {
+                Ok(Value::Tag(tag_number, Box::new(Value::ByteString(bytes))))
+            } else if self.strictness.allow_oversized_bigints {
+                Ok(normalize_bigint(normalize, bytes))
+            } else {
+                Err(Error::NonDeterministic)
+            }
+        } else {
+            Ok(Value::Tag(tag_number, Box::new(tag_content)))
+        }
     }
 
     fn checked_float<'a>(&self, float: Float) -> Result<Value<'a>> {

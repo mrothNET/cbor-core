@@ -13,8 +13,24 @@ arbitrary map keys stay directly reachable.
 Decoding from a byte slice is zero-copy: text and byte strings
 in the result borrow from the input.
 
-To map custom Rust types to CBOR instead, enable the `serde` feature
-for `Serialize`/`Deserialize` support.
+To map custom Rust types to CBOR instead, enable the `serde` feature.
+Use `cbor_core::serde::from_slice` for one strict binary item. It
+deserializes directly into the target type without building a `Value`
+tree. The decoder validates skipped fields and rejects trailing bytes.
+
+```rust
+use cbor_core::serde::from_slice;
+
+let pair: (&str, u8) = from_slice(b"\x82\x62hi\x18\x2a").unwrap();
+assert_eq!(pair, ("hi", 42));
+```
+
+`DecodeOptions::deserialize` lets you set limits for the same operation.
+Both entry points return `DeserializeError` to distinguish a CBOR error
+from a valid item rejected by the target type. You can convert either
+kind of error to `SerdeError` with `?` in a function returning that error.
+For lenient decoding, other input formats, or a reader, decode into a
+`Value` first and use `Value::deserialized`.
 
 The API is not stable yet and may change in future releases.
 
@@ -126,7 +142,7 @@ add the relevant feature flag to `Cargo.toml`.
 
 | Feature name    | Enables                                                                                           |
 | --------------- | ------------------------------------------------------------------------------------------------- |
-| `serde`         | `Serialize`/`Deserialize` for `Value`, `Value::serialized`, `Value::deserialized`                 |
+| `serde`         | `Serialize`/`Deserialize` for `Value`, `serde::from_slice`, conversions to and from `Value`          |
 | `chrono`        | Conversions between `chrono::DateTime` and `DateTime`/`EpochTime`/`Value`                         |
 | `time`          | Conversions between `time::UtcDateTime`/`time::OffsetDateTime` and `DateTime`/`EpochTime`/`Value` |
 | `jiff`          | Conversions between `jiff::Timestamp`/`jiff::Zoned` and `DateTime`/`EpochTime`/`Value`            |
