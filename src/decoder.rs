@@ -93,7 +93,7 @@ impl<'a> SequenceDecoder<'a> {
                 opts,
             },
             Format::Diagnostic => SequenceDecoderInner::Diagnostic {
-                parser: Parser::new(SliceReader(input), opts.recursion_limit, opts.strictness),
+                parser: Parser::new(SliceReader(input), &opts),
             },
         };
         Self { inner }
@@ -205,7 +205,7 @@ impl<R: io::Read> SequenceReader<R> {
                 opts,
             },
             Format::Diagnostic => SequenceReaderInner::Diagnostic {
-                parser: Parser::new(reader, opts.recursion_limit, opts.strictness),
+                parser: Parser::new(reader, &opts),
             },
         };
         Self { inner }

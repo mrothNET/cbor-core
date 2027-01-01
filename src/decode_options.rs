@@ -63,6 +63,12 @@ pub(crate) enum Item<'a> {
 /// limit does not restrict total input size; a valid document may
 /// contain many items each up to the limit.
 ///
+/// Diagnostic notation does not declare lengths. There, the limit
+/// applies to the elements and decoded bytes while they are read.
+/// Independently of this option, decimal integers are limited to
+/// 100,000 digits, because converting them takes more than linear
+/// time. Longer integers can be written in hexadecimal.
+///
 /// ## `oom_mitigation`
 ///
 /// CBOR encodes lengths in the head, so a decoder is tempted to
@@ -328,7 +334,7 @@ impl DecodeOptions {
                 Ok(value)
             }
             Format::Diagnostic => {
-                let mut parser = Parser::new(SliceReader(bytes), self.recursion_limit, self.strictness);
+                let mut parser = Parser::new(SliceReader(bytes), self);
                 parser.parse_complete()
             }
         }
@@ -390,7 +396,7 @@ impl DecodeOptions {
             }
 
             Format::Diagnostic => {
-                let mut parser = Parser::new(SliceReader(bytes), self.recursion_limit, self.strictness);
+                let mut parser = Parser::new(SliceReader(bytes), self);
                 parser.parse_complete()
             }
         }
@@ -454,7 +460,7 @@ impl DecodeOptions {
                 self.do_read(&mut reader, self.recursion_limit, self.oom_mitigation)
             }
             Format::Diagnostic => {
-                let mut parser = Parser::new(reader, self.recursion_limit, self.strictness);
+                let mut parser = Parser::new(reader, self);
                 parser.parse_stream_item()
             }
         }
