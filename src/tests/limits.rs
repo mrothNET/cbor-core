@@ -6,7 +6,7 @@
 
 use std::iter::repeat_n;
 
-use crate::{Error, Value};
+use crate::{DecodeOptions, Error, Format, Strictness, Value, limits};
 
 // --------------- Helpers ---------------
 
@@ -220,4 +220,56 @@ fn byte_string_declared_large_but_data_short() {
     // bstr(100) but only 3 bytes follow
     let bytes = [0x58, 0x64, 0xaa, 0xbb, 0xcc];
     assert_eq!(Value::decode(&bytes), Err(Error::UnexpectedEof));
+}
+
+// --------------- Diagnostic notation ---------------
+
+fn diagnostic(length_limit: u64) -> DecodeOptions {
+    DecodeOptions::new()
+        .format(Format::Diagnostic)
+        .strictness(Strictness::LENIENT)
+        .length_limit(length_limit)
+}
+
+#[test]
+fn diagnostic_length_limit_at_boundary() {
+    for text in [
+        "[1, 2, 3]",
+        "[_ 1, 2, 3]",
+        "{1: 1, 2: 2, 3: 3}",
+        r#""abc""#,
+        r#""a\n\u0062""#,
+        "'abc'",
+        "h'01 02 03'",
+        "b64'AQID'",
+        "<<1, 2, 3>>",
+        "(_ 'a', 'bc')",
+        r#"(_ "a", "bc")"#,
+    ] {
+        assert!(diagnostic(3).decode(text).is_ok(), "{text}");
+        assert_eq!(diagnostic(2).decode(text), Err(Error::LengthTooLarge), "{text}");
+    }
+
+    // Padding does not count, multi-byte characters count as bytes.
+    assert!(diagnostic(1).decode("b64'AQ=='").is_ok());
+    assert!(diagnostic(0).decode("[[], {}, '', \"\"]").is_err());
+    assert!(diagnostic(0).decode("[]").is_ok());
+    assert_eq!(diagnostic(2).decode("\"\u{20ac}\""), Err(Error::LengthTooLarge));
+
+    // Duplicate keys are entries too, as in the binary format.
+    assert_eq!(diagnostic(2).decode("{1: 1, 1: 2, 1: 3}"), Err(Error::LengthTooLarge));
+}
+
+#[test]
+fn decimal_integer_digits_are_limited() {
+    let longest = "9".repeat(limits::DECIMAL_DIGITS_LIMIT);
+    assert!(longest.parse::<Value>().is_ok());
+    assert!(format!("-{longest}").parse::<Value>().is_ok());
+    assert!(format!("000{longest}").parse::<Value>().is_ok());
+    assert_eq!(format!("{longest}9").parse::<Value>(), Err(Error::LengthTooLarge));
+    assert_eq!(format!("-{longest}9").parse::<Value>(), Err(Error::LengthTooLarge));
+
+    // The other bases convert in linear time and have no such limit.
+    let hex = format!("0x{}", "f".repeat(1_000_000));
+    assert_eq!(hex.parse::<Value>().unwrap().as_bytes().unwrap(), vec![0xff; 500_000]);
 }

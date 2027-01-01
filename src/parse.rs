@@ -6,7 +6,7 @@
 use std::{borrow::Cow, collections::BTreeMap, str::FromStr};
 
 use crate::{
-    Error, Float, SimpleValue, Strictness, Value,
+    DecodeOptions, Error, Float, SimpleValue, Strictness, Value,
     error::WithEof,
     float::Inner,
     io::{MyReader, SliceReader},
@@ -18,7 +18,7 @@ impl<'a> FromStr for Value<'a> {
     type Err = Error;
 
     fn from_str(s: &str) -> Result<Self, Error> {
-        let mut parser = Parser::new(SliceReader(s.as_bytes()), limits::RECURSION_LIMIT, Strictness::STRICT);
+        let mut parser = Parser::new(SliceReader(s.as_bytes()), &DecodeOptions::new());
         parser.parse_complete()
     }
 }
@@ -32,17 +32,19 @@ pub(crate) struct Parser<R> {
     buf: [u8; 16],
     buf_len: usize,
     depth: u16,
+    length_limit: u64,
     strictness: Strictness,
 }
 
 impl<'r, R: MyReader<'r>> Parser<R> {
-    pub(crate) fn new(inner: R, recursion_limit: u16, strictness: Strictness) -> Self {
+    pub(crate) fn new(inner: R, options: &DecodeOptions) -> Self {
         Self {
             reader: inner,
             buf: [0; 16],
             buf_len: 0,
-            depth: recursion_limit,
-            strictness,
+            depth: options.recursion_limit,
+            length_limit: options.length_limit,
+            strictness: options.strictness,
         }
     }
 
@@ -107,6 +109,15 @@ impl<'r, R: MyReader<'r>> Parser<R> {
 
     fn leave(&mut self) {
         self.depth += 1;
+    }
+
+    /// Apply the length limit to the elements or bytes of one item.
+    fn check_length(&self, len: usize) -> Result<(), R::Error> {
+        if len as u64 > self.length_limit {
+            Err(Error::LengthTooLarge.into())
+        } else {
+            Ok(())
+        }
     }
 
     fn ensure(&mut self, n: usize) -> Result<(), R::Error> {
@@ -238,6 +249,7 @@ impl<'r, R: MyReader<'r>> Parser<R> {
         } else {
             self.enter()?;
             let result = loop {
+                self.check_length(items.len() + 1)?;
                 items.push(self.parse_value()?);
                 self.skip_whitespace()?;
                 if self.eat(b',')? {
@@ -263,7 +275,10 @@ impl<'r, R: MyReader<'r>> Parser<R> {
         } else {
             self.enter()?;
             let forbid_duplicate = !self.strictness.allow_duplicate_map_keys;
+            let mut entries = 0;
             let result = loop {
+                entries += 1;
+                self.check_length(entries)?;
                 let key = self.parse_value()?;
                 self.skip_whitespace()?;
                 if let Err(error) = self.expect(b':') {
@@ -349,8 +364,14 @@ impl<'r, R: MyReader<'r>> Parser<R> {
             }
             self.expect(b',')?;
             match (&mut acc, self.parse_chunk()?) {
-                (Acc::Bytes(buf), Value::ByteString(c)) => buf.extend_from_slice(&c),
-                (Acc::Text(buf), Value::TextString(c)) => buf.push_str(&c),
+                (Acc::Bytes(buf), Value::ByteString(c)) => {
+                    self.check_length(buf.len() + c.len())?;
+                    buf.extend_from_slice(&c);
+                }
+                (Acc::Text(buf), Value::TextString(c)) => {
+                    self.check_length(buf.len() + c.len())?;
+                    buf.push_str(&c);
+                }
                 _ => return Err(Error::InvalidFormat.into()),
             }
         }
@@ -551,6 +572,7 @@ impl<'r, R: MyReader<'r>> Parser<R> {
         let mut bytes = Vec::new();
         let mut half: Option<u8> = None;
         loop {
+            self.check_length(bytes.len())?;
             match self.advance()? {
                 b'\'' => {
                     if half.is_some() {
@@ -574,8 +596,14 @@ impl<'r, R: MyReader<'r>> Parser<R> {
     fn parse_b64_bstr_tail<'a>(&mut self) -> Result<Value<'a>, R::Error> {
         let mut data: Vec<u8> = Vec::new();
         loop {
+            // Up to two bytes of the last group may turn out to be padding.
+            self.check_length((data.len() / 4 * 3).saturating_sub(2))?;
             match self.advance()? {
-                b'\'' => return Ok(Value::ByteString(decode_base64(&data)?.into())),
+                b'\'' => {
+                    let bytes = decode_base64(&data)?;
+                    self.check_length(bytes.len())?;
+                    return Ok(Value::ByteString(bytes.into()));
+                }
                 b' ' | b'\t' | b'\r' | b'\n' => continue,
                 byte => data.push(byte),
             }
@@ -586,6 +614,7 @@ impl<'r, R: MyReader<'r>> Parser<R> {
         self.expect(b'"')?;
         let mut buf: Vec<u8> = Vec::new();
         loop {
+            self.check_length(buf.len())?;
             match self.advance()? {
                 b'"' => {
                     let text = String::try_from(buf).map_err(|_| Error::InvalidUtf8)?;
@@ -609,6 +638,7 @@ impl<'r, R: MyReader<'r>> Parser<R> {
         self.expect(b'\'')?;
         let mut bytes: Vec<u8> = Vec::new();
         loop {
+            self.check_length(bytes.len())?;
             match self.advance()? {
                 b'\'' => {
                     return Ok(Value::ByteString(bytes.into()));
@@ -698,6 +728,7 @@ impl<'r, R: MyReader<'r>> Parser<R> {
             let result = loop {
                 let value = self.parse_value()?;
                 buf.extend(value.encode());
+                self.check_length(buf.len())?;
                 self.skip_whitespace()?;
                 if self.eat(b',')? {
                     continue;
@@ -741,38 +772,63 @@ fn decode_base64(input: &[u8]) -> Result<Vec<u8>, Error> {
     if buf == 0 { Ok(out) } else { Err(Error::InvalidFormat) }
 }
 
-/// Convert ASCII digits in the given base to a big-endian byte representation
-/// of the magnitude.
+/// Convert ASCII digits in the given base (2, 8, 10, or 16) to a big-endian
+/// byte representation of the magnitude, possibly with leading zeros.
 fn digits_to_be_bytes(digits: &[u8], base: u32) -> Result<Vec<u8>, Error> {
-    let mut result = vec![0u8];
+    let to_value = |digit: u8| char::from(digit).to_digit(base).ok_or(Error::InvalidFormat);
 
-    for &digit in digits {
-        let value = match digit {
-            b'0'..=b'9' => (digit - b'0') as u32,
-            b'a'..=b'f' => (digit - b'a' + 10) as u32,
-            b'A'..=b'F' => (digit - b'A' + 10) as u32,
-            _ => return Err(Error::InvalidFormat),
-        };
+    if base.is_power_of_two() {
+        // Every digit is a fixed number of bits: linear time.
+        let digit_bits = base.trailing_zeros();
+        let mut bytes = Vec::with_capacity(digits.len() * digit_bits as usize / 8 + 1);
+        let mut buf: u32 = 0;
+        let mut bits: u32 = 0;
 
-        if value >= base {
-            return Err(Error::InvalidFormat);
+        for &digit in digits.iter().rev() {
+            buf |= to_value(digit)? << bits;
+            bits += digit_bits;
+            if bits >= 8 {
+                bytes.push(buf as u8);
+                buf >>= 8;
+                bits -= 8;
+            }
         }
 
-        let mut carry = value;
-
-        for byte in result.iter_mut().rev() {
-            let product = (*byte as u32) * base + carry;
-            *byte = product as u8;
-            carry = product >> 8;
+        bytes.push(buf as u8);
+        bytes.reverse();
+        Ok(bytes)
+    } else {
+        // Quadratic time, so the number of digits has to be limited.
+        let start = digits.iter().position(|&digit| digit != b'0').unwrap_or(digits.len());
+        let digits = &digits[start..];
+        if digits.len() > limits::DECIMAL_DIGITS_LIMIT {
+            return Err(Error::LengthTooLarge);
         }
 
-        while carry > 0 {
-            result.insert(0, carry as u8);
-            carry >>= 8;
+        // Little-endian limbs. The base to the power of 19 fits into 64 bits.
+        let mut limbs: Vec<u64> = Vec::new();
+
+        for chunk in digits.chunks(19) {
+            let mut scale: u64 = 1;
+            let mut value: u64 = 0;
+            for &digit in chunk {
+                scale *= u64::from(base);
+                value = value * u64::from(base) + u64::from(to_value(digit)?);
+            }
+
+            let mut carry = u128::from(value);
+            for limb in &mut limbs {
+                carry += u128::from(*limb) * u128::from(scale);
+                *limb = carry as u64;
+                carry >>= 64;
+            }
+            if carry > 0 {
+                limbs.push(carry as u64);
+            }
         }
+
+        Ok(limbs.iter().rev().flat_map(|limb| limb.to_be_bytes()).collect())
     }
-
-    Ok(result)
 }
 
 /// Construct a CBOR integer value from a big-endian magnitude and a sign.
