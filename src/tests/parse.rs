@@ -332,3 +332,69 @@ fn round_trip_via_debug() {
         assert_eq!(parsed, v, "round trip via {text:?}");
     }
 }
+
+// --------------- Non-canonical notation ---------------
+
+#[test]
+fn big_integer_tags_have_to_be_canonical() {
+    use crate::{DecodeOptions, Error, Format, Strictness};
+
+    let lenient = DecodeOptions::new()
+        .format(Format::Diagnostic)
+        .strictness(Strictness::LENIENT);
+
+    for (text, normalized) in [
+        ("2(h'')", "0"),
+        ("2(h'01')", "1"),
+        ("3(h'00')", "-1"),
+        ("2(h'ffffffffffffffff')", "18446744073709551615"),
+        ("2(h'00010000000000000000')", "18446744073709551616"),
+        ("[3(h'0000')]", "[-1]"),
+    ] {
+        assert_eq!(text.parse::<Value>(), Err(Error::NonDeterministic), "{text}");
+        assert_eq!(lenient.decode(text).unwrap(), parse(normalized), "{text}");
+    }
+
+    assert_eq!(parse("2(h'010000000000000000')"), parse("18446744073709551616"));
+    assert_eq!(parse("3(h'010000000000000000')"), parse("-18446744073709551617"));
+}
+
+#[test]
+fn decimal_floats_out_of_range_are_rejected() {
+    use crate::Error;
+
+    for text in ["1.0e999", "-1.0e999", "1.8e308"] {
+        assert_eq!(text.parse::<Value>(), Err(Error::InvalidFormat), "{text}");
+    }
+    assert_eq!(parse("1.7976931348623157e308"), Value::from(f64::MAX));
+    assert_eq!(parse("1.0e-999"), Value::from(0.0));
+}
+
+#[test]
+fn base64_padding_is_optional_but_complete() {
+    use crate::Error;
+
+    for text in [
+        "b64''",
+        "b64'AQ'",
+        "b64'AQ=='",
+        "b64'AQI'",
+        "b64'AQI='",
+        "b64'AQID'",
+        "b64'AQ = ='",
+    ] {
+        assert!(text.parse::<Value>().is_ok(), "{text}");
+    }
+    for text in [
+        "b64'='",
+        "b64'===='",
+        "b64'AQ='",
+        "b64'AQ==='",
+        "b64'AQI=='",
+        "b64'AQID='",
+        "b64'AQID===='",
+        "b64'A==='",
+    ] {
+        assert_eq!(text.parse::<Value>(), Err(Error::InvalidFormat), "{text}");
+    }
+}

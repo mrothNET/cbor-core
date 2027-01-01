@@ -444,7 +444,9 @@ impl<'r, R: MyReader<'r>> Parser<R> {
             let inner = inner?;
             self.skip_whitespace()?;
             self.expect(b')')?;
-            Ok(Value::tag(tag_number, inner))
+            // Big integers have to be canonical, as in the binary format.
+            let options = DecodeOptions::new().strictness(self.strictness);
+            Ok(options.finish_tag(tag_number, inner)?)
         } else {
             Ok(value)
         }
@@ -492,6 +494,10 @@ impl<'r, R: MyReader<'r>> Parser<R> {
             }
             let text = std::str::from_utf8(&text).unwrap();
             let mut parsed: f64 = text.parse().map_err(|_| Error::InvalidFormat)?;
+            if parsed.is_infinite() {
+                // Out of range. Infinity has its own notation.
+                return Err(Error::InvalidFormat.into());
+            }
             if negative {
                 parsed = -parsed;
             }
@@ -767,7 +773,9 @@ fn decode_base64(input: &[u8]) -> Result<Vec<u8>, Error> {
         data = stripped;
     }
 
-    if data.len() % 4 == 1 {
+    // Padding is optional, but has to be complete.
+    let padding = input.len() - data.len();
+    if data.len() % 4 == 1 || (padding > 0 && (padding > 2 || !input.len().is_multiple_of(4))) {
         return Err(Error::InvalidFormat);
     }
 

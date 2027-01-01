@@ -58,7 +58,8 @@ pub struct Strictness {
     /// leading zero bytes or fits into a `u64`. Leading zeros are
     /// stripped; a value that fits is downcast to
     /// [`Value::Unsigned`](crate::Value::Unsigned) or
-    /// [`Value::Negative`](crate::Value::Negative).
+    /// [`Value::Negative`](crate::Value::Negative). Also applies to
+    /// tags 2 and 3 in diagnostic notation, such as `2(h'01')`.
     pub allow_oversized_bigints: bool,
 
     /// Accept maps whose keys are not in CBOR canonical (length and

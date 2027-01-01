@@ -11,6 +11,8 @@
 - `cbor2diag` example accepts multiple hex arguments, concatenated into one input before decoding.
 - The serde `deserialize_any` path no longer maps arbitrary CBOR simple values to a `u8`. Null and booleans are handled as before; any other simple value now reports an incompatible value instead of being silently turned into a number.
 - `DateTime` follows RFC 3339 more closely. It rejects signs inside of number fields and years with more than four digits. The time offset is taken into account for leap seconds and for the range of valid dates.
+- Diagnostic notation rejects non-canonical big integers such as `2(h'01')` with `Error::NonDeterministic`, unless `Strictness::allow_oversized_bigints` is set. Before, they were encoded to bytes that the decoder rejects.
+- Diagnostic notation rejects decimal floats that are too large (they became `Infinity`) and wrong base64 padding.
 - `EpochTime` values that encode differently are no longer equal or ordered as equal: an integer sorts before a float for the same time. `EpochTime` also implements `Hash`.
 
 ### Fixed

@@ -129,8 +129,10 @@
 //!   `true`, `false`, `null`)
 //! * comments: single-line `# ...` and block `/ ... /`
 //!
-//! The parser accepts non-canonical input (for example unsorted maps and
-//! non-shortest numbers), normalizes it, and produces a canonical [`Value`].
+//! The parser sorts map keys and always produces a canonical [`Value`].
+//! Notation for a specific encoding has to be canonical already: a
+//! non-shortest `float'...'` or a big integer like `2(h'01')` is an error,
+//! unless [`DecodeOptions::strictness`] allows it.
 //! Round-tripping `format!("{v:?}").parse::<Value>()` always yields the
 //! original value.
 //!
