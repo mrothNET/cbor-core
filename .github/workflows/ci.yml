@@ -67,6 +67,26 @@ jobs:
       - run: rustup default stable
       - run: cargo test --target ${{ matrix.target }} --features "${{ env.PORTABLE_FEATURES }}"
 
+  fuzz:
+    name: Fuzzing / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup default stable
+      - run: cargo test --release --test fuzz --features "${{ env.PORTABLE_FEATURES }}"
+        env:
+          # Another seed for every run. A failure prints it, see tests/fuzz.rs.
+          FUZZ_SEED: ${{ github.run_id }}
+          FUZZ_SECONDS: ${{ github.event_name == 'schedule' && 300 || 20 }}
+
   style:
     name: Format and docs
     runs-on: ubuntu-latest
